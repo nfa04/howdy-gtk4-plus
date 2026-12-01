@@ -1,4 +1,3 @@
-project('howdy-gtk', license: 'MIT', version: '2.0.0', meson_version: '>= 0.61.0')
 
 datadir = get_option('prefix') / get_option('datadir')
 appdir = datadir / 'howdy-gtk'
@@ -13,6 +12,7 @@ install_data(
         'src/tab_models.py',
         'src/tab_settings.py',
         'src/tab_video.py',
+        'src/test_dialog.py',
         'src/window.py',
         'src/logo.png',
         'src/logo_about.png',

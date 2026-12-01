@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Entry point of howdy-gtk: an unprivileged GTK4/libadwaita front end for the Howdy D-Bus service."""
+import logging
 import os
 import signal
 import sys
@@ -32,10 +33,15 @@ class Application(Adw.Application):
         self.window = None
         self.add_main_option("force-onboarding", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
                              _("Open the setup guide even if a face model exists"), None)
+        self.page = ""
+        self.add_main_option("page", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING,
+                             _("Open this page first: models, video or settings"), "PAGE")
         self.connect("handle-local-options", self._on_local_options)
 
     def _on_local_options(self, _app, options) -> int:
         self.force_onboarding = options.contains("force-onboarding")
+        value = options.lookup_value("page", GLib.VariantType("s"))
+        self.page = value.get_string() if value else ""
         return -1
 
     def do_startup(self) -> None:
@@ -54,13 +60,15 @@ class Application(Adw.Application):
     def do_activate(self) -> None:
         from window import MainWindow
         if self.window is None:
-            self.window = MainWindow(self, force_onboarding=self.force_onboarding)
+            self.window = MainWindow(self, force_onboarding=self.force_onboarding, page=self.page)
         elif self.force_onboarding:
             self.window.open_onboarding()
         self.window.present()
 
 
 def main() -> int:
+    if os.environ.get("HOWDY_GTK_DEBUG"):
+        logging.basicConfig(level=logging.DEBUG, format="%(name)s: %(message)s")
     GLib.set_prgname(APP_ID)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     return Application().run(sys.argv)

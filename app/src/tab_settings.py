@@ -45,27 +45,40 @@ class SettingsTab(Adw.PreferencesPage):
                                 subtitle=_("Saved passwords stay locked until you enter your password."),
                                 title_lines=0, subtitle_lines=0)
         keyring.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic"))
-        self.test_button = Gtk.Button(label=_("Test"), valign=Gtk.Align.CENTER)
+        face_button = Gtk.Button(label=_("Test"), valign=Gtk.Align.CENTER)
+        face_button.connect("clicked", lambda _b: self.window.open_test_recognition(""))
+        face_row = Adw.ActionRow(title=_("Test face recognition"),
+                                 subtitle=_("Shows whether Howdy recognises you with the camera, without logging in."),
+                                 subtitle_lines=0)
+        face_row.add_suffix(face_button)
+        face_row.set_activatable_widget(face_button)
+        self.test_spinner = Adw.Spinner(visible=False, valign=Gtk.Align.CENTER)
+        self.test_button = Gtk.Button(label=_("Test"), valign=Gtk.Align.CENTER, sensitive=False)
         self.test_button.connect("clicked", self._on_test)
-        test_row = Adw.ActionRow(title=_("Test face recognition"),
-                                 subtitle=_("Checks that the system recognises you through the login stack."))
-        test_row.add_suffix(self.test_button)
-        test_row.set_activatable_widget(self.test_button)
+        self.login_row = Adw.ActionRow(title=_("Test login prompt"), subtitle_lines=0, subtitle=_(
+            "Runs a real authentication like sudo would (password fallback included)."))
+        self.login_row.add_suffix(self.test_spinner)
+        self.login_row.add_suffix(self.test_button)
+        self.login_row.set_activatable_widget(self.test_button)
         system = Adw.PreferencesGroup(title=_("System integration"))
-        for row in (self.pam_row, self.pam_help, test_row, keyring):
+        for row in (self.pam_row, self.pam_help, face_row, self.login_row, keyring):
             system.add(row)
         self.add(system)
 
         # Camera
         self.camera_row = Adw.ComboRow(title=_("Camera"), model=Gtk.StringList())
         self.camera_row.connect("notify::selected", self._on_edited)
-        self.detect_button = Gtk.Button(label=_("Detect IR cameras"), valign=Gtk.Align.CENTER)
+        self.detect_button = Gtk.Button(label=_("Detect"), valign=Gtk.Align.CENTER)
         self.detect_button.connect("clicked", self._on_detect)
         self.detect_spinner = Adw.Spinner(visible=False)
-        self.camera_row.add_suffix(self.detect_spinner)
-        self.camera_row.add_suffix(self.detect_button)
+        detect_row = Adw.ActionRow(title=_("Detect IR cameras"), subtitle_lines=0, subtitle=_(
+            "Opens each camera briefly to tell infrared ones apart."))
+        detect_row.add_suffix(self.detect_spinner)
+        detect_row.add_suffix(self.detect_button)
+        detect_row.set_activatable_widget(self.detect_button)
         camera = Adw.PreferencesGroup(title=_("Camera"))
         camera.add(self.camera_row)
+        camera.add(detect_row)
         self.add(camera)
 
         # Recognition
@@ -109,6 +122,7 @@ class SettingsTab(Adw.PreferencesPage):
         blocked = status.get("pam_blocked_reason", "")
         manageable = bool(status.get("pam_manageable", False))
         self.pam_row.set_active(enabled)
+        self.test_button.set_sensitive(enabled)
         self.pam_row.set_subtitle(_("Backend: {}").format(backend) if backend else "")
         self.pam_row.set_sensitive(manageable and not blocked)
         self.pam_help.set_visible(not manageable or backend == "manual")
@@ -249,14 +263,15 @@ class SettingsTab(Adw.PreferencesPage):
 
     def _on_test(self, _button) -> None:
         self.test_button.set_sensitive(False)
-        self.window.toast(_("Look at the camera and follow any prompt…"))
+        self.test_spinner.set_visible(True)
 
         def cb(ok, err):
-            self.test_button.set_sensitive(True)
+            self.test_spinner.set_visible(False)
+            self.test_button.set_sensitive(bool(self.window.status.get("pam_enabled", False)))
             if err:
                 self.window.toast(err)
             elif ok:
-                self.window.toast(_("Face recognition works"))
+                self.window.toast(_("Authentication succeeded"))
             else:
-                self.window.toast(_("Your face was not recognised"))
+                self.window.toast(_("Authentication failed"))
         self.window.client.verify(cb)

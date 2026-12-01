@@ -11,7 +11,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 XML = os.path.join(HERE, "..", "..", "data", "org.howdy.FaceUnlock1.xml")
 CALLER = GLib.get_user_name()
 
+TEST_RESULTS = [
+    ("match", ""), ("no-match", ""), ("no-models", ""), ("too-dark", ""),
+    ("aborted", "Aborted: lid closed"), ("error", "Traceback (most recent call last):\n  File \"compare.py\", line 1\nRuntimeError: camera busy"),
+]
 state = {
+    "test_calls": 0,
     "models": {CALLER: []} if "--no-models" in sys.argv else {CALLER: [(0, "2026-01-01 12:00:00", "Initial model")], "alice": []},
     "next_id": 1,
     "config": {
@@ -38,6 +43,11 @@ def status():
         "device_path": GLib.Variant("s", state["config"]["device_path"]),
         "howdy_disabled": GLib.Variant("b", state["config"]["disabled"] == "true"),
         "caller": GLib.Variant("s", CALLER),
+        "device_realpath": GLib.Variant("s", "/dev/video2"),
+        "recording_plugin": GLib.Variant("s", "opencv"),
+        "max_height": GLib.Variant("i", 320),
+        "frame_width": GLib.Variant("i", -1),
+        "frame_height": GLib.Variant("i", -1),
     }
 
 
@@ -86,6 +96,10 @@ def on_call(conn, sender, path, iface, method, params, inv):
     elif method == "SetPamEnabled":
         state["pam"] = args[0]
         ret(); emit("pam")
+    elif method == "TestRecognition":
+        result = TEST_RESULTS[state["test_calls"] % len(TEST_RESULTS)]
+        state["test_calls"] += 1
+        GLib.timeout_add(2000, lambda: (ret("(ss)", result), False)[1])
     elif method == "Verify":
         GLib.timeout_add(1000, lambda: (ret("(b)", (True,)), False)[1])
 

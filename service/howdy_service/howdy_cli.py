@@ -5,7 +5,7 @@ import shutil
 from typing import Optional
 
 from . import asyncutil
-from .config import CONFIG_PATH, read_config
+from .config import CONFIG_PATH, KEYS, STATUS_EXTRA_KEYS, read_config
 from .errors import howdy_failed, invalid_args
 
 MODELS_DIR = "/etc/howdy/models"
@@ -34,6 +34,60 @@ def parse_list(output: str) -> list[tuple[int, str, str]]:
         if match:
             models.append((int(match.group(1)), match.group(2), match.group(3)))
     return models
+
+
+HOWDY_DIR_FALLBACKS = ("/usr/share/howdy", "/usr/lib/security/howdy", "/lib/security/howdy",
+                       "/usr/local/share/howdy")
+CLI_PATH_RE = re.compile(r"""["']?(/[^\s"']*/cli\.py)["']?""")
+EXIT_RESULTS = {
+    0: ("match", ""),
+    10: ("no-models", "No face model is enrolled for this user."),
+    11: ("no-match", "No match before the timeout."),
+    12: ("aborted", "The matcher was aborted (invalid invocation)."),
+    13: ("too-dark", "The camera image was too dark."),
+}
+TEST_EXTRA_TIMEOUT = 30
+OUTPUT_TAIL_LINES = 10
+
+
+def find_howdy_dir(launcher: Optional[str] = None, fallbacks: tuple = HOWDY_DIR_FALLBACKS) -> Optional[str]:
+    """Directory holding compare.py: from the `howdy` launcher script's cli.py path, else known locations."""
+    launcher = launcher if launcher is not None else find_howdy()
+    candidates = []
+    if launcher:
+        try:
+            with open(launcher, encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4096)
+            for line in head.splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                match = CLI_PATH_RE.search(line)
+                if match:
+                    candidates.append(os.path.dirname(match.group(1)))
+                    break
+        except OSError:
+            pass
+    for directory in candidates + list(fallbacks):
+        if os.path.isfile(os.path.join(directory, "compare.py")):
+            return directory
+    return None
+
+
+def tail_output(output: str, lines: int = OUTPUT_TAIL_LINES) -> str:
+    kept = [ln.rstrip() for ln in output.strip().splitlines() if ln.strip()]
+    return "\n".join(kept[-lines:])
+
+
+def map_compare_exit(status: int, output: str) -> tuple[str, str]:
+    """Map compare.py's exit code to (result, details)."""
+    if status in EXIT_RESULTS:
+        result, details = EXIT_RESULTS[status]
+        if result in ("too-dark", "aborted"):
+            tail = tail_output(output)
+            details = details + ("\n" + tail if tail else "")
+        return result, details
+    tail = tail_output(output)
+    return "error", ("compare.py exited with status %d" % status) + ("\n" + tail if tail else "")
 
 
 def find_howdy() -> Optional[str]:
@@ -112,6 +166,28 @@ class HowdyCli:
         self._fix_perms(user)
         if status != 0:
             raise howdy_failed(out or "howdy clear failed")
+
+    def read_status_config(self) -> dict[str, str]:
+        return read_config(self.config_path, KEYS + STATUS_EXTRA_KEYS)
+
+    def test_recognition(self, user: str):
+        """Run Howdy's own matcher (what pam_howdy runs). Returns (result, details)."""
+        directory = find_howdy_dir()
+        if not directory:
+            return "error", "Could not locate Howdy's compare.py"
+        try:
+            timeout = int(self.read_config().get("timeout", "4"))
+        except ValueError:
+            timeout = 4
+        status, output = yield asyncutil.subprocess_run(
+            ["/usr/bin/python3", os.path.join(directory, "compare.py"), user],
+            timeout=timeout + TEST_EXTRA_TIMEOUT, cwd=directory)
+        if status == -1 and output.rstrip().endswith("Timed out"):
+            return "error", "The matcher did not finish in time and was stopped."
+        result, details = map_compare_exit(status, output)
+        if self.read_config().get("disabled") == "true":
+            details = (details + "\n" if details else "") + "Note: Howdy is disabled in its configuration, so PAM will skip it."
+        return result, details
 
     def set_config(self, changes: dict[str, str]):
         for key, value in changes.items():

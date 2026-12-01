@@ -1,4 +1,5 @@
 """Video tab: camera preview through the xdg-desktop-portal Camera API and PipeWire."""
+import logging
 import os
 from typing import Optional
 
@@ -15,6 +16,8 @@ from gi.repository import Adw, Gio, GLib, Gtk
 
 from i18n import _
 
+log = logging.getLogger("howdy-gtk.video")
+
 PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 CAMERA_IFACE = "org.freedesktop.portal.Camera"
@@ -23,6 +26,16 @@ MISSING_PLUGINS = _(
     "Install the GStreamer PipeWire plugin (Fedora: pipewire-gstreamer, Debian/Ubuntu: gstreamer1.0-pipewire) "
     "and the GTK4 sink (Fedora: gstreamer1-plugin-gtk4, Debian/Ubuntu: gstreamer1.0-gtk4)."
 )
+
+
+DENIED = _("Camera access was denied. Allow camera access for this app in Settings → Privacy → Camera, then try again.")
+
+
+def structure_value(props, key: str) -> str:
+    if props is None or not props.has_field(key):
+        return ""
+    value = props.get_value(key)
+    return str(value) if value is not None else ""
 
 
 class VideoTab(Gtk.Box):
@@ -35,6 +48,12 @@ class VideoTab(Gtk.Box):
         self._subscription = 0
         self._token = 0
         self._active = False
+        self._fd = -1
+        self._devices: list = []  # dicts: serial, name, v4l2, props
+        self._used_by_howdy = -1
+        self._populating = False
+        self._user_picked = False
+        self._status: dict = {}
 
         self.status_page = Adw.StatusPage(vexpand=True)
         self.spinner = Adw.Spinner(width_request=32, height_request=32, halign=Gtk.Align.CENTER)
@@ -50,14 +69,21 @@ class VideoTab(Gtk.Box):
         frame.append(self.picture)
         self.picture.set_hexpand(True)
 
-        self.device_row = Adw.ActionRow(title=_("Camera used by Howdy"), subtitle_selectable=True)
-        self.device_row.add_css_class("property")
-        note = Adw.ActionRow(title=_("Preview source"), subtitle=_(
+        def info_row(title: str) -> Adw.ActionRow:
+            row = Adw.ActionRow(title=title, subtitle_selectable=True, subtitle_lines=0, title_lines=0)
+            row.add_css_class("property")
+            return row
+        self.device_row = info_row(_("Camera used by Howdy"))
+        self.recorder_row = info_row(_("Recorder"))
+        self.resolution_row = info_row(_("Resolution"))
+        self.preview_row = Adw.ComboRow(title=_("Preview camera"), model=Gtk.StringList(), visible=False)
+        self.preview_row.connect("notify::selected", self._on_preview_selected)
+        self.note_row = Adw.ActionRow(title=_("Preview source"), title_lines=0, subtitle_lines=0, subtitle=_(
             "The preview uses the camera chosen by the system. Howdy itself uses the camera above, which is usually an infrared camera."))
-        note.add_css_class("property")
+        self.note_row.add_css_class("property")
         group = Adw.PreferencesGroup()
-        group.add(self.device_row)
-        group.add(note)
+        for row in (self.preview_row, self.device_row, self.recorder_row, self.resolution_row, self.note_row):
+            group.add(row)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24,
                           margin_start=12, margin_end=12)
@@ -66,14 +92,35 @@ class VideoTab(Gtk.Box):
         clamp = Adw.Clamp(child=content, maximum_size=640)
         self.preview_page = Gtk.ScrolledWindow(child=clamp, hscrollbar_policy=Gtk.PolicyType.NEVER)
 
-        self.stack = Gtk.Stack(vexpand=True)
+        # Not homogeneous: otherwise the status page is as wide as the (wide) preview page and its text is clipped.
+        self.stack = Gtk.Stack(vexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.stack.add_named(self.status_page, "status")
         self.stack.add_named(self.preview_page, "preview")
         self.append(self.stack)
         self._show_status("camera-video-symbolic", _("Camera preview"), "", spinner=False)
 
     def on_status(self, status: dict) -> None:
-        self.device_row.set_subtitle(GLib.markup_escape_text(status.get("device_path", _("Unknown"))))
+        self._status = status
+        path = status.get("device_path", "")
+        real = status.get("device_realpath", "")
+        text = path or _("Unknown")
+        if real and real != path:
+            text += f"\n→ {real}"
+        self.device_row.set_subtitle(GLib.markup_escape_text(text))
+        self.recorder_row.set_visible("recording_plugin" in status)
+        self.recorder_row.set_subtitle(GLib.markup_escape_text(status.get("recording_plugin", "") or _("Default")))
+        width, height = status.get("frame_width", -1), status.get("frame_height", -1)
+        res = f"{width} × {height}" if width > 0 and height > 0 else _("Auto")
+        max_height = status.get("max_height", -1)
+        if max_height > 0:
+            res += "\n" + _("Frames are scaled to at most {} px high for recognition.").format(max_height)
+        self.resolution_row.set_visible("frame_width" in status or "max_height" in status)
+        self.resolution_row.set_subtitle(GLib.markup_escape_text(res))
+        if self._devices:
+            before = self._selected_serial()
+            self._select_default_preview(keep=self._user_picked)
+            if self._pipeline is not None and self._selected_serial() != before:
+                self._play()
 
     def _show_status(self, icon: str, title: str, description: str, spinner: bool = False, retry: bool = False) -> None:
         self.status_page.set_icon_name(icon)
@@ -98,6 +145,9 @@ class VideoTab(Gtk.Box):
             self._fail(MISSING_PLUGINS, retry=False)
             return
         self._show_status("camera-video-symbolic", _("Starting camera…"), "", spinner=True)
+        if os.environ.get("HOWDY_GTK_FAKE_CAMERA_DENIED"):  # development hook to exercise the failure page
+            GLib.idle_add(lambda: self._on_denied(gen) or False)
+            return
         Gio.bus_get(Gio.BusType.SESSION, None, lambda _s, res: self._on_bus(gen, res))
 
     def stop(self) -> None:
@@ -115,6 +165,15 @@ class VideoTab(Gtk.Box):
             self._pipeline.set_state(Gst.State.NULL)
             self._pipeline = None
         self.picture.set_paintable(None)
+        if self._fd >= 0:
+            os.close(self._fd)
+            self._fd = -1
+        self._devices = []
+        self._user_picked = False
+
+    def _on_denied(self, gen: int) -> None:
+        if gen == self._gen:
+            self._fail(DENIED)
 
     def _on_bus(self, gen: int, res) -> None:
         if gen != self._gen:
@@ -165,7 +224,7 @@ class VideoTab(Gtk.Box):
             self._conn.signal_unsubscribe(self._subscription)
             self._subscription = 0
         if params.unpack()[0] != 0:
-            self._fail(_("Camera access was denied. Allow it for Howdy in the system settings and try again."))
+            self._fail(DENIED)
             return
         self._conn.call_with_unix_fd_list(
             PORTAL, PORTAL_PATH, CAMERA_IFACE, "OpenPipeWireRemote", GLib.Variant("(a{sv})", ({},)),
@@ -181,30 +240,106 @@ class VideoTab(Gtk.Box):
         except GLib.Error as e:
             self._fail(_("Could not open the camera: {}").format(e.message))
             return
-        self._play(fd)
+        self._fd = fd
+        self._discover(fd)
+        self._select_default_preview()
+        self._play()
 
-    def _play(self, fd: int) -> None:
+    def _discover(self, fd: int) -> None:
+        """List the camera nodes visible through the portal's PipeWire connection."""
+        self._devices = []
+        provider = Gst.DeviceProviderFactory.get_by_name("pipewiredeviceprovider")
+        if provider is None or provider.find_property("fd") is None:
+            log.debug("no pipewire device provider with an fd property; preview uses the default camera")
+            return
+        try:
+            provider.set_property("fd", os.dup(fd))
+            provider.start()
+            seen = set()
+            for device in provider.get_devices():
+                props = device.get_properties()
+                if "Video/Source" not in device.get_device_class():
+                    continue
+                serial = structure_value(props, "object.serial")
+                if serial in seen:
+                    continue
+                seen.add(serial)
+                v4l2 = structure_value(props, "api.v4l2.path")
+                name = structure_value(props, "api.v4l2.cap.card") or device.get_display_name()
+                log.debug("preview device: serial=%s v4l2=%s name=%r node.name=%s object.path=%s",
+                          serial, v4l2, name, structure_value(props, "node.name"), structure_value(props, "object.path"))
+                self._devices.append({"serial": serial, "name": name, "v4l2": v4l2,
+                                      "node": structure_value(props, "node.name")})
+            provider.stop()
+        except Exception as e:  # provider quirks must never break the preview
+            log.debug("device discovery failed: %s", e)
+            self._devices = []
+
+    def _selected_serial(self) -> str:
+        index = self.preview_row.get_selected()
+        return self._devices[index]["serial"] if 0 <= index < len(self._devices) else ""
+
+    def _select_default_preview(self, keep: bool = False) -> None:
+        previous = self._selected_serial() if keep else ""
+        real = self._status.get("device_realpath", "")
+        self._used_by_howdy = next((i for i, d in enumerate(self._devices) if real and d["v4l2"] == real), -1)
+        labels = []
+        for i, d in enumerate(self._devices):
+            label = d["name"] + (f" ({d['v4l2']})" if d["v4l2"] else "")
+            labels.append(label + (" " + _("(used by Howdy)") if i == self._used_by_howdy else ""))
+        self._populating = True
+        self.preview_row.set_model(Gtk.StringList.new(labels))
+        wanted = next((i for i, d in enumerate(self._devices) if previous and d["serial"] == previous), -1)
+        self.preview_row.set_selected(wanted if wanted >= 0 else max(self._used_by_howdy, 0))
+        self._populating = False
+        self.preview_row.set_visible(len(self._devices) > 1)
+        self.note_row.set_visible(self._used_by_howdy < 0)
+
+    def _on_preview_selected(self, *_args) -> None:
+        if not self._populating:
+            self._user_picked = True
+        if not self._populating and self._active and self._fd >= 0 and self._devices:
+            self._play()
+
+    def _play(self) -> None:
+        if self._pipeline is not None:
+            self._pipeline.get_bus().remove_signal_watch()
+            self._pipeline.set_state(Gst.State.NULL)
+            self._pipeline = None
         try:
             pipeline = Gst.Pipeline.new("howdy-preview")
             src = Gst.ElementFactory.make("pipewiresrc", None)
-            src.set_property("fd", fd)
+            src.set_property("fd", os.dup(self._fd))
+            index = self.preview_row.get_selected()
+            if self._devices and 0 <= index < len(self._devices) and self._devices[index]["serial"]:
+                device = self._devices[index]
+                src.set_property("target-object", device["serial"])
+                log.debug("preview source: %s", device)
             convert = Gst.ElementFactory.make("videoconvert", None)
+            scale = Gst.ElementFactory.make("videoscale", None)
             sink = Gst.ElementFactory.make("gtk4paintablesink", None)
-            for element in (src, convert, sink):
+            elements = [e for e in (src, convert, scale, sink) if e is not None]
+            for element in elements:
                 pipeline.add(element)
-            if not (src.link(convert) and convert.link(sink)):
-                raise RuntimeError("link failed")
+            for a, b in zip(elements, elements[1:]):
+                if not a.link(b):
+                    raise RuntimeError("link failed")
         except Exception as e:
-            os.close(fd)
             self._fail(_("Could not build the video pipeline: {}").format(e))
             return
         bus = pipeline.get_bus()
         bus.add_signal_watch()
         bus.connect("message::error", self._on_gst_error)
+        bus.connect("message::state-changed", self._on_gst_state, pipeline)
         self._pipeline = pipeline
         self.picture.set_paintable(sink.get_property("paintable"))
         pipeline.set_state(Gst.State.PLAYING)
         self.stack.set_visible_child_name("preview")
+
+    def _on_gst_state(self, _bus, message, pipeline) -> None:
+        if message.src == pipeline:
+            old, new, _pending = message.parse_state_changed()
+            log.debug("pipeline %s -> %s", old.value_nick, new.value_nick)
 
     def _on_gst_error(self, _bus, message) -> None:
         err, _debug = message.parse_error()

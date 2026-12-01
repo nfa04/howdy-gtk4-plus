@@ -9,11 +9,12 @@ from .errors import invalid_args
 CONFIG_PATH = "/etc/howdy/config.ini"
 KEYS = ("disabled", "certainty", "timeout", "dark_threshold", "abort_if_ssh",
         "abort_if_lid_closed", "device_path", "detection_notice")
+STATUS_EXTRA_KEYS = ("recording_plugin", "max_height", "frame_width", "frame_height")
 BOOL_KEYS = ("disabled", "abort_if_ssh", "abort_if_lid_closed", "detection_notice")
 VIDEO_NODE_RE = re.compile(r"^/dev/video[0-9]+$")
 
 
-def read_config(path: str = CONFIG_PATH) -> dict[str, str]:
+def read_config(path: str = CONFIG_PATH, keys: tuple = KEYS) -> dict[str, str]:
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         parser.read(path, encoding="utf-8")
@@ -21,7 +22,7 @@ def read_config(path: str = CONFIG_PATH) -> dict[str, str]:
         return {}
     values: dict[str, str] = {}
     for section in parser.sections():
-        for key in KEYS:
+        for key in keys:
             if key not in values and parser.has_option(section, key):
                 values[key] = parser.get(section, key).strip()
     return values

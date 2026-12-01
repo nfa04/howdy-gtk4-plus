@@ -61,7 +61,8 @@ def in_thread(fn: Callable[[], Any]) -> Pending:
     return pending
 
 
-def subprocess_run(argv: list[str], timeout: int = 30, env: Optional[dict] = None) -> Pending:
+def subprocess_run(argv: list[str], timeout: int = 30, env: Optional[dict] = None,
+                   cwd: Optional[str] = None) -> Pending:
     """Run argv (never a shell); resolves to (exit_status, merged_output)."""
     pending = Pending()
     launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
@@ -69,6 +70,8 @@ def subprocess_run(argv: list[str], timeout: int = 30, env: Optional[dict] = Non
     launcher.setenv("LC_ALL", "C.UTF-8", True)
     for key, val in (env or {}).items():
         launcher.setenv(key, val, True)
+    if cwd:
+        launcher.set_cwd(cwd)
     try:
         proc = launcher.spawnv(argv)
     except GLib.Error as exc:

@@ -7,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from howdy_service import caller, cameras, config, howdy_cli, pam_backends  # noqa: E402
+from howdy_service import caller, cameras, config, howdy_cli, pam_backends, status  # noqa: E402
 from howdy_service.errors import INVALID_ARGS, ServiceError  # noqa: E402
 
 
@@ -118,6 +118,96 @@ class ConfigValidation(unittest.TestCase):
         self.assertEqual(vals["certainty"], "3.5")
         self.assertEqual(vals["device_path"], "/dev/video2")
         self.assertNotIn("format", vals)
+
+
+class CompareExitMapping(unittest.TestCase):
+    def test_known_codes(self):
+        for code, result in ((0, "match"), (10, "no-models"), (11, "no-match"), (12, "aborted"), (13, "too-dark")):
+            self.assertEqual(howdy_cli.map_compare_exit(code, "")[0], result)
+
+    def test_unknown_is_error_with_tail(self):
+        out = "\n".join("line %d" % i for i in range(30))
+        result, details = howdy_cli.map_compare_exit(1, out)
+        self.assertEqual(result, "error")
+        self.assertIn("status 1", details)
+        self.assertIn("line 29", details)
+        self.assertNotIn("line 19\n", details + "\n")
+        self.assertEqual(len(details.splitlines()), 11)
+
+    def test_too_dark_includes_output(self):
+        self.assertIn("Average darkness", howdy_cli.map_compare_exit(13, "Average darkness: 1")[1])
+
+
+class HowdyDirDetection(unittest.TestCase):
+    def make(self, tmp, launcher_text, with_compare=True):
+        share = os.path.join(tmp, "share", "howdy")
+        os.makedirs(share)
+        if with_compare:
+            open(os.path.join(share, "compare.py"), "w").close()
+        launcher = os.path.join(tmp, "howdy")
+        with open(launcher, "w") as fh:
+            fh.write(launcher_text.replace("@DIR@", share))
+        return launcher, share
+
+    def test_from_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, share = self.make(tmp, '#!/usr/bin/sh\n\n/usr/bin/python3 "@DIR@/cli.py" "$@"\n')
+            self.assertEqual(howdy_cli.find_howdy_dir(launcher, fallbacks=()), share)
+
+    def test_exec_form_single_quotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, share = self.make(tmp, "#!/bin/sh\nexec /usr/bin/python3 '@DIR@/cli.py' \"$@\"\n")
+            self.assertEqual(howdy_cli.find_howdy_dir(launcher, fallbacks=()), share)
+
+    def test_fallback_and_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, share = self.make(tmp, "#!/bin/sh\necho nothing\n")
+            self.assertEqual(howdy_cli.find_howdy_dir(launcher, fallbacks=("/nonexistent", share)), share)
+            self.assertIsNone(howdy_cli.find_howdy_dir(launcher, fallbacks=("/nonexistent",)))
+
+    def test_launcher_dir_without_compare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, _share = self.make(tmp, '/usr/bin/python3 "@DIR@/cli.py"\n', with_compare=False)
+            self.assertIsNone(howdy_cli.find_howdy_dir(launcher, fallbacks=()))
+
+
+class StatusKeys(unittest.TestCase):
+    def build(self, cfg):
+        pam = {"enabled": False, "manageable": True, "blocked_reason": ""}
+        return {k: v.unpack() for k, v in status.build_status("3.0", "manual", pam, cfg, "me").items()}
+
+    def test_defaults(self):
+        got = self.build({})
+        self.assertEqual((got["device_realpath"], got["recording_plugin"], got["max_height"],
+                          got["frame_width"], got["frame_height"]), ("", "opencv", 320, -1, -1))
+
+    def test_values_and_realpath(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "video9")
+            open(real, "w").close()
+            link = os.path.join(tmp, "by-path")
+            os.symlink(real, link)
+            got = self.build({"device_path": link, "recording_plugin": "ffmpeg", "max_height": "480",
+                              "frame_width": "640", "frame_height": "bad"})
+            self.assertEqual(got["device_realpath"], os.path.realpath(real))
+            self.assertEqual((got["recording_plugin"], got["max_height"], got["frame_width"], got["frame_height"]),
+                             ("ffmpeg", 480, 640, -1))
+
+    def test_read_status_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.ini")
+            with open(path, "w") as fh:
+                fh.write("[video]\nrecording_plugin = v4l2\nmax_height = 240\ndevice_path = /dev/video2\n")
+            cfg = config.read_config(path, config.KEYS + config.STATUS_EXTRA_KEYS)
+            self.assertEqual(cfg["recording_plugin"], "v4l2")
+            self.assertEqual(cfg["max_height"], "240")
+            self.assertNotIn("recording_plugin", config.read_config(path))
+
+    def test_dev_backend_provides_keys(self):
+        from howdy_service.dev_backend import FakeHowdy
+        got = self.build(FakeHowdy().read_status_config())
+        for key in config.STATUS_EXTRA_KEYS + ("device_realpath",):
+            self.assertIn(key, got)
 
 
 class UserValidation(unittest.TestCase):

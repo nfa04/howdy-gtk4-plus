@@ -21,7 +21,9 @@
     <!-- No auth. Keys:
          howdy_version s, pam_backend s ("authselect"|"pam-auth-update"|"manual"),
          pam_enabled b, pam_manageable b, pam_blocked_reason s ("" or e.g. "with-pam-u2f-2fa"),
-         dlib_data_present b, device_path s, howdy_disabled b, caller s (username) -->
+         dlib_data_present b, device_path s, howdy_disabled b, caller s (username),
+         device_realpath s (resolved /dev/videoN of device_path, "" if missing),
+         recording_plugin s, max_height i, frame_width i, frame_height i (from config.ini, -1 = auto) -->
     <method name="GetStatus">
       <arg name="status" type="a{sv}" direction="out"/>
     </method>
@@ -80,9 +82,24 @@
     </method>
 
     <!-- verify (auth_self, never retained): forces a real polkit authentication, which runs
-         the system-auth stack and therefore Howdy. Returns true if authenticated. -->
+         the system-auth stack and therefore Howdy. Returns true if authenticated.
+         NOTE: succeeds via password/fingerprint fallback too, so it tests the PAM wiring,
+         not recognition. Use TestRecognition for that. -->
     <method name="Verify">
       <arg name="authenticated" type="b" direction="out"/>
+    </method>
+
+    <!-- Own user: no auth (only reports whether the caller's own face matches).
+         Other user: manage-others. Runs Howdy's own matcher (compare.py <user>, the same
+         code pam_howdy runs) with the configured camera, timeout and certainty. Long-running:
+         clients use timeout >= 120 s. Camera-exclusive (Error.Busy while AddModel/probe runs).
+         result: "match" | "no-match" (timed out without a match) | "no-models" | "too-dark" |
+                 "aborted" | "error"
+         details: human-readable extra info (e.g. matcher output on error), may be "". -->
+    <method name="TestRecognition">
+      <arg name="user" type="s" direction="in"/>
+      <arg name="result" type="s" direction="out"/>
+      <arg name="details" type="s" direction="out"/>
     </method>
 
     <!-- Emitted after any successful mutating call. what: "models"|"config"|"pam" -->

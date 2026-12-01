@@ -1,7 +1,9 @@
 """In-memory fake backends for `--session` development without root."""
 import datetime
 
-from . import config
+from gi.repository import GLib
+
+from . import asyncutil, config
 from .errors import howdy_failed
 
 
@@ -11,6 +13,8 @@ class FakeHowdy:
         self.config = {"disabled": "false", "certainty": "3.5", "timeout": "4", "dark_threshold": "60",
                        "abort_if_ssh": "true", "abort_if_lid_closed": "true",
                        "device_path": "/dev/video0", "detection_notice": "false"}
+        self.status_extra = {"recording_plugin": "opencv", "max_height": "320",
+                             "frame_width": "-1", "frame_height": "-1"}
 
     def version(self):
         return "dev-fake"
@@ -18,6 +22,15 @@ class FakeHowdy:
 
     def read_config(self) -> dict[str, str]:
         return dict(self.config)
+
+    def read_status_config(self) -> dict[str, str]:
+        return {**self.status_extra, **self.config}
+
+    def test_recognition(self, user: str):
+        pending = asyncutil.Pending()
+        GLib.timeout_add_seconds(2, lambda: pending.resolve(None) and False)
+        yield pending
+        return "match", "(development fake)"
 
     def list_users(self) -> list[str]:
         return sorted(u for u, m in self.models.items() if m)

@@ -255,7 +255,7 @@ class OnboardingDialog(Adw.Dialog):
             text = _("Howdy is now active on this computer. Try something you would normally type your password for, like running a command with sudo.")
         else:
             text = _("Your face is saved. Face login is not enabled yet; you can turn it on in Settings.")
-        status = Adw.StatusPage(icon_name="emblem-ok-symbolic", title=_("Setup is done"), description=text)
+        status = Adw.StatusPage(icon_name="object-select-symbolic", title=_("Setup is done"), description=text)
         finish = pill_button(_("Finish"))
         finish.connect("clicked", lambda _b: self.close())
         status.set_child(finish)

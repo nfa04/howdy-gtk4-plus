@@ -108,7 +108,12 @@ class ModelsTab(Adw.PreferencesPage):
 
         self.add_button = Gtk.Button(label=_("Add face…"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
         self.add_button.connect("clicked", self._on_add_face)
-        self.models_group = Adw.PreferencesGroup(title=_("Face models"), header_suffix=self.add_button)
+        self.test_button = Gtk.Button(label=_("Test"), valign=Gtk.Align.CENTER, tooltip_text=_("Test face recognition"))
+        self.test_button.connect("clicked", lambda _b: self.window.open_test_recognition(self.user_arg))
+        suffix = Gtk.Box(spacing=6)
+        suffix.append(self.test_button)
+        suffix.append(self.add_button)
+        self.models_group = Adw.PreferencesGroup(title=_("Face models"), header_suffix=suffix)
         self.models_group.add(self.content)
         self.add(self.models_group)
 
@@ -173,6 +178,7 @@ class ModelsTab(Adw.PreferencesPage):
             self.listbox.append(row)
         self.content.set_visible_child_name("list" if models else "empty")
         self.add_button.set_visible(bool(models))
+        self.test_button.set_visible(bool(models))
 
     def _on_delete(self, _button, model_id: int, label: str) -> None:
         dialog = Adw.AlertDialog(heading=_("Delete face model?"),
@@ -194,6 +200,9 @@ class ModelsTab(Adw.PreferencesPage):
             self.window.client.remove_model(self.user_arg, model_id, done)
         dialog.connect("response", response)
         dialog.present(self.window)
+
+    def add_face(self) -> None:
+        self._on_add_face()
 
     def _on_add_face(self, *_args) -> None:
         if not self.user:

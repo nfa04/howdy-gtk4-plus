@@ -136,3 +136,7 @@ class Client(GObject.Object):
 
     def verify(self, cb: Callback) -> None:
         self.call("Verify", None, LONG_TIMEOUT, cb)
+
+    def test_recognition(self, user: str, cb: Callback) -> None:
+        """Run Howdy's matcher; cb gets (result, details) with result in match/no-match/no-models/too-dark/aborted/error."""
+        self.call("TestRecognition", GLib.Variant("(s)", (user,)), LONG_TIMEOUT, cb)

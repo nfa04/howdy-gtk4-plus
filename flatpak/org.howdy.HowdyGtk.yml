@@ -1,0 +1,43 @@
+# Flatpak manifest for the howdy-gtk app only. The privileged side (howdy-service) must be
+# installed on the HOST (native package); the app reaches it over the system bus.
+#
+# Build/run locally:
+#   flatpak-builder --user --install --force-clean build-dir flatpak/org.howdy.HowdyGtk.yml
+#   flatpak run org.howdy.HowdyGtk
+#
+# Verified against org.gnome.Platform//50 (installed locally): it ships gtk4paintablesink
+# (libgstgtk4.so, gst-plugins-rs), pipewiresrc, Python 3.13 + PyGObject, Gtk4 and libadwaita
+# typelibs, so no extra module is needed for the video preview. Not verified here: an actual
+# flatpak-builder run (downloads several GB) and the camera portal flow in the sandbox.
+app-id: org.howdy.HowdyGtk
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: howdy-gtk
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --system-talk-name=org.howdy.FaceUnlock1
+  # Deliberately absent: filesystem access, --device=all, session/Flatpak talk names.
+  # The camera preview goes through the xdg-desktop-portal Camera portal (no permission needed).
+
+modules:
+  - name: howdy-gtk
+    buildsystem: meson
+    config-opts:
+      - -Dservice=false
+      - -Dapp=true
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - _build
+          - _dest
+          - _rpm
+          - build-dir
+          - .flatpak-builder
+          - repo

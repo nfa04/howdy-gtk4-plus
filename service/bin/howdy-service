@@ -1,9 +1,0 @@
-#!/usr/bin/python3 -I
-import os
-import sys
-
-# Installed layout: put the package dir (set by the installer) on the path.
-sys.path.insert(0, os.environ.get("HOWDY_SERVICE_LIB", "/usr/lib/howdy-service"))
-from howdy_service.__main__ import main
-
-sys.exit(main())

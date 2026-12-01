@@ -134,7 +134,7 @@ class Service:
         backend = yield from self._pam()
         pam = yield from backend.state()
         version = yield from self.howdy.version()
-        return GLib.Variant("(a{sv})", (build_status(version, backend.name, pam, self.howdy.read_config(), me),))
+        return GLib.Variant("(a{sv})", (build_status(version, backend.name, pam, self.howdy.read_status_config(), me),))
 
     def do_ListUsers(self, _sender: str, _args):
         return GLib.Variant("(as)", (self.howdy.list_users(),))
@@ -203,3 +203,12 @@ class Service:
             return GLib.Variant("(b)", (True,))
         ok = yield polkit.is_authorized(self.connection, sender, polkit.ACTION_VERIFY)
         return GLib.Variant("(b)", (bool(ok),))
+
+    def do_TestRecognition(self, sender: str, args):
+        user = yield from self._target_user(sender, args[0], None)
+        self._take_camera()
+        try:
+            result, details = yield from self.howdy.test_recognition(user)
+        finally:
+            self.camera_busy = False
+        return GLib.Variant("(ss)", (result, details))

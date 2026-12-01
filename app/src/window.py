@@ -40,7 +40,7 @@ def service_hint() -> str:
 
 
 class MainWindow(Adw.ApplicationWindow):
-    def __init__(self, app: Adw.Application, force_onboarding: bool = False) -> None:
+    def __init__(self, app: Adw.Application, force_onboarding: bool = False, page: str = "") -> None:
         super().__init__(application=app, title="Howdy", default_width=640, default_height=720)
         self.set_size_request(360, 294)
         self.client = Client()
@@ -49,6 +49,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.onboarding = None
         self._auto_onboarding_pending = not force_onboarding
         self._have_models: Optional[bool] = None
+        self._toast = None
+        self.test_dialog = None
 
         self.models_tab = ModelsTab(self)
         self.video_tab = VideoTab(self)
@@ -105,9 +107,15 @@ class MainWindow(Adw.ApplicationWindow):
         self.refresh_all()
         if force_onboarding:
             GLib.idle_add(self.open_onboarding)
+        if page in ("models", "video", "settings"):
+            self.stack.set_visible_child_name(page)
 
     def toast(self, message: str) -> None:
-        self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=5))
+        """Show a final-result toast, replacing the previous one instead of queueing behind it."""
+        if self._toast is not None:
+            self._toast.dismiss()
+        self._toast = Adw.Toast(title=message, timeout=4)
+        self.toast_overlay.add_toast(self._toast)
 
     def refresh_all(self) -> None:
         self.refresh_status(lambda: (self.models_tab.reload(), self.settings_tab.reload()))
@@ -152,6 +160,23 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_close(self, _win) -> bool:
         self.video_tab.stop()
         return False
+
+    def open_test_recognition(self, user: str = "") -> None:
+        """Open the face test dialog (user "" = the calling user) and start it."""
+        from test_dialog import TestRecognitionDialog
+        if self.test_dialog is not None or not self.client.available:
+            return
+        self.test_dialog = TestRecognitionDialog(self, user)
+        self.test_dialog.present(self)
+        self.test_dialog.start()
+
+    def on_test_closed(self) -> None:
+        self.test_dialog = None
+        self._on_page_changed()
+
+    def show_add_face(self) -> None:
+        self.stack.set_visible_child_name("models")
+        self.models_tab.add_face()
 
     def open_onboarding(self) -> None:
         from onboarding import OnboardingDialog

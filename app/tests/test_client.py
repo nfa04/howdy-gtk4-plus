@@ -46,8 +46,10 @@ step("badcfg", lambda cb: c.set_config({"nope": "1"}, cb))
 step("getcfg", c.get_config)
 step("pam", lambda cb: c.set_pam_enabled(True, cb))
 step("verify", c.verify)
+for i in range(6):
+    step(f"test{i}", lambda cb: c.test_recognition("", cb))
 GLib.timeout_add(100, lambda: (run_next(), False)[1])
-GLib.timeout_add(30000, loop.quit)
+GLib.timeout_add(60000, loop.quit)
 loop.run()
 
 r = lambda k: results[k][0]
@@ -58,4 +60,8 @@ assert any(cam[2] for cam in r("cams"))
 assert results["badcfg"][1] and "unknown key" in results["badcfg"][1]
 assert r("getcfg")["certainty"] == "2.2"
 assert r("verify") is True
+assert [r(f"test{i}")[0] for i in range(6)] == ["match", "no-match", "no-models", "too-dark", "aborted", "error"]
+assert r("test4")[1] and results["test0"][1] is None
+for k in ("device_realpath", "recording_plugin", "max_height", "frame_width", "frame_height"):
+    assert k in r("status"), k
 print("OK")
