@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.howdy.FaceUnlock1
+Exec=@LIBEXECDIR@/howdy-service
+User=root
+SystemdService=howdy-service.service

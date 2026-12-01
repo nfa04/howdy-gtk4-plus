@@ -1,0 +1,6 @@
+Name: Howdy face authentication
+Default: no
+Priority: 900
+Auth-Type: Primary
+Auth:
+	[success=end default=ignore]	pam_howdy.so

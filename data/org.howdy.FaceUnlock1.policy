@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+  "https://specifications.freedesktop.org/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>howdy-gtk4</vendor>
+  <vendor_url>https://github.com/boltgolt/howdy</vendor_url>
+  <icon_name>org.howdy.HowdyGtk</icon_name>
+
+  <action id="org.howdy.FaceUnlock1.manage-own">
+    <description>Manage your own Howdy face models</description>
+    <message>Authentication is required to add or change your face models</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.howdy.FaceUnlock1.manage-others">
+    <description>Manage Howdy face models of other users</description>
+    <message>Authentication is required to manage face models of other users</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.howdy.FaceUnlock1.configure">
+    <description>Change Howdy system settings</description>
+    <message>Authentication is required to change Howdy settings or enable face unlock system-wide</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <action id="org.howdy.FaceUnlock1.verify">
+    <description>Test Howdy face authentication</description>
+    <message>Authenticate to test face unlock</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

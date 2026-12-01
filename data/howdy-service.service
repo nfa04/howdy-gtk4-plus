@@ -1,0 +1,19 @@
+[Unit]
+Description=Howdy face unlock management service
+Documentation=https://github.com/boltgolt/howdy
+
+[Service]
+Type=dbus
+BusName=org.howdy.FaceUnlock1
+ExecStart=@LIBEXECDIR@/howdy-service
+# Not set: NoNewPrivileges (authselect/howdy children must stay unrestricted),
+# ProtectSystem (authselect writes /etc/pam.d, /etc/authselect, /var/lib/authselect),
+# PrivateDevices (camera access).
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictNamespaces=yes
