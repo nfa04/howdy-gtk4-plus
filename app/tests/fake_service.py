@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""In-memory fake of org.howdy.FaceUnlock1 on the SESSION bus, for developing the GUI."""
+import os
+import sys
+import time
+
+import gi
+from gi.repository import Gio, GLib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+XML = os.path.join(HERE, "..", "..", "data", "org.howdy.FaceUnlock1.xml")
+CALLER = GLib.get_user_name()
+
+state = {
+    "models": {CALLER: []} if "--no-models" in sys.argv else {CALLER: [(0, "2026-01-01 12:00:00", "Initial model")], "alice": []},
+    "next_id": 1,
+    "config": {
+        "disabled": "false", "certainty": "3.5", "timeout": "4", "dark_threshold": "60",
+        "abort_if_ssh": "true", "abort_if_lid_closed": "true",
+        "device_path": "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index0", "detection_notice": "false",
+    },
+    "pam": False,
+}
+CAMERAS = [
+    ("/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index0", "Integrated Camera", False),
+    ("/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index2", "Integrated IR Camera", True),
+]
+
+
+def status():
+    return {
+        "howdy_version": GLib.Variant("s", "3.0.0-fake"),
+        "pam_backend": GLib.Variant("s", "authselect"),
+        "pam_enabled": GLib.Variant("b", state["pam"]),
+        "pam_manageable": GLib.Variant("b", True),
+        "pam_blocked_reason": GLib.Variant("s", ""),
+        "dlib_data_present": GLib.Variant("b", True),
+        "device_path": GLib.Variant("s", state["config"]["device_path"]),
+        "howdy_disabled": GLib.Variant("b", state["config"]["disabled"] == "true"),
+        "caller": GLib.Variant("s", CALLER),
+    }
+
+
+def on_call(conn, sender, path, iface, method, params, inv):
+    args = params.unpack()
+    emit = lambda what: conn.emit_signal(None, path, iface, "Changed", GLib.Variant("(s)", (what,)))
+    user = lambda u: u or CALLER
+
+    def ret(fmt=None, val=None):
+        inv.return_value(GLib.Variant(fmt, val) if fmt else None)
+
+    if method == "GetStatus":
+        ret("(a{sv})", (status(),))
+    elif method == "ListUsers":
+        ret("(as)", (sorted(state["models"]),))
+    elif method == "ListModels":
+        ret("(a(uss))", (state["models"].get(user(args[0]), []),))
+    elif method == "AddModel":
+        u, label = user(args[0]), args[1]
+        def finish():
+            mid = state["next_id"]
+            state["next_id"] += 1
+            state["models"].setdefault(u, []).append((mid, time.strftime("%Y-%m-%d %H:%M:%S"), label))
+            ret("(u)", (mid,))
+            emit("models")
+            return False
+        GLib.timeout_add(2000, finish)
+    elif method == "RemoveModel":
+        u = user(args[0])
+        state["models"][u] = [m for m in state["models"].get(u, []) if m[0] != args[1]]
+        ret(); emit("models")
+    elif method == "ClearModels":
+        state["models"][user(args[0])] = []
+        ret(); emit("models")
+    elif method == "ListCameras":
+        GLib.timeout_add(1500 if args[0] else 0, lambda: (ret("(a(ssb))", ([(p, n, i and args[0]) for p, n, i in CAMERAS],)), False)[1])
+    elif method == "GetConfig":
+        ret("(a{ss})", (state["config"],))
+    elif method == "SetConfig":
+        bad = [k for k in args[0] if k not in state["config"]]
+        if bad:
+            inv.return_dbus_error("org.howdy.FaceUnlock1.Error.InvalidArgs", "unknown key " + bad[0])
+            return
+        state["config"].update(args[0])
+        ret(); emit("config")
+    elif method == "SetPamEnabled":
+        state["pam"] = args[0]
+        ret(); emit("pam")
+    elif method == "Verify":
+        GLib.timeout_add(1000, lambda: (ret("(b)", (True,)), False)[1])
+
+
+def on_bus(conn, name):
+    info = Gio.DBusNodeInfo.new_for_xml(open(XML).read())
+    conn.register_object("/org/howdy/FaceUnlock1", info.interfaces[0], on_call, None, None)
+
+
+Gio.bus_own_name(Gio.BusType.SESSION, "org.howdy.FaceUnlock1", Gio.BusNameOwnerFlags.NONE, on_bus, None, lambda *a: sys.exit("name lost"))
+print("fake service running", flush=True)
+GLib.MainLoop().run()

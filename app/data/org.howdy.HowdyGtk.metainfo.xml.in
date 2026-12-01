@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.howdy.HowdyGtk</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Howdy</name>
+  <summary>Set up face recognition for login and unlock</summary>
+  <description>
+    <p>Manage Howdy face models, choose your camera and decide how face recognition is used to log in, unlock the screen and authorize administrator prompts.</p>
+    <p>Based on howdy-gtk by boltgolt. Requires the Howdy system service.</p>
+  </description>
+  <launchable type="desktop-id">org.howdy.HowdyGtk.desktop</launchable>
+  <url type="homepage">https://github.com/boltgolt/howdy</url>
+  <developer id="org.howdy"><name>Howdy contributors</name></developer>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
+  <categories>
+    <category>Settings</category>
+    <category>Security</category>
+  </categories>
+  <releases>
+    <release version="2.0.0" date="2026-12-01"/>
+  </releases>
+</component>

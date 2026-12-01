@@ -1,381 +1,262 @@
-import sys
+"""First-run setup guide: camera, face scan, certainty and system integration."""
 import os
-import re
-import time
-import fcntl
-import struct
-import subprocess
-import threading
-import paths_factory
+from typing import Optional
+
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from i18n import _
 
-from gi.repository import Gtk as gtk
-from gi.repository import GLib as glib
-from gi.repository import Pango as pango
-
-
-class OnboardingWindow(gtk.Window):
-	def __init__(self):
-		"""Initialize the sticky window"""
-		# Make the class a GTK window
-		gtk.Window.__init__(self)
-
-		self.builder = gtk.Builder()
-		self.builder.add_from_file(paths_factory.onboarding_wireframe_path())
-		self.builder.connect_signals(self)
-
-		self.window = self.builder.get_object("onboardingwindow")
-		self.slidecontainer = self.builder.get_object("slidecontainer")
-		self.nextbutton = self.builder.get_object("nextbutton")
-
-		self.window.connect("destroy", self.exit)
-		self.window.connect("delete_event", self.exit)
-
-		self.slides = [
-			self.builder.get_object("slide0"),
-			self.builder.get_object("slide1"),
-			self.builder.get_object("slide2"),
-			self.builder.get_object("slide3"),
-			self.builder.get_object("slide4"),
-			self.builder.get_object("slide5"),
-			self.builder.get_object("slide6")
-		]
-
-		self.window.show_all()
-		self.window.resize(500, 400)
-
-		self.window.current_slide = 0
-
-		# Start GTK main loop
-		gtk.main()
-
-	def go_next_slide(self, button=None):
-		self.nextbutton.set_sensitive(False)
-
-		self.slides[self.window.current_slide].hide()
-		self.slides[self.window.current_slide + 1].show()
-		self.window.current_slide += 1
-		# the shown child may have zero/wrong dimensions
-		self.slidecontainer.queue_resize()
-
-		if self.window.current_slide == 1:
-			self.execute_slide1()
-		elif self.window.current_slide == 2:
-			glib.timeout_add(10, self.execute_slide2)
-		elif self.window.current_slide == 3:
-			self.execute_slide3()
-		elif self.window.current_slide == 4:
-			self.execute_slide4()
-		elif self.window.current_slide == 5:
-			self.execute_slide5()
-		elif self.window.current_slide == 6:
-			self.execute_slide6()
-
-	def execute_slide1(self):
-		self.downloadoutputlabel = self.builder.get_object("downloadoutputlabel")
-		eventbox = self.builder.get_object("downloadeventbox")
-
-		# Give the download output a black background
-		css = gtk.CssProvider()
-		css.load_from_data(b"* { background-color: black; }")
-		eventbox.get_style_context().add_provider(css, gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-
-		# TODO: Better way to do this?
-		if os.path.exists(paths_factory.dlib_data_dir_path() / "shape_predictor_5_face_landmarks.dat"):
-			self.downloadoutputlabel.set_text(_("Datafiles have already been downloaded!\nClick Next to continue"))
-			self.enable_next()
-			return
-
-		self.proc = subprocess.Popen("./install.sh", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=True, cwd=paths_factory.dlib_data_dir_path())
-
-		self.download_lines = []
-		self.read_download_line()
-
-	def read_download_line(self):
-		line = self.proc.stdout.readline()
-		self.download_lines.append(line.decode("utf-8"))
-
-		print("install.sh output:")
-		print(line.decode("utf-8"))
-
-		if len(self.download_lines) > 10:
-			self.download_lines.pop(0)
-
-		self.downloadoutputlabel.set_text(" ".join(self.download_lines))
-
-		if line:
-			glib.timeout_add(10, self.read_download_line)
-			return
-
-		# Wait for the process to finish and check the status code
-		if self.proc.wait(5) != 0:
-			self.show_error(_("Error while downloading datafiles"), " ".join(self.download_lines))
-
-		self.downloadoutputlabel.set_text(_("Done!\nClick Next to continue"))
-		self.enable_next()
-
-	def execute_slide2(self):
-		# Scan in a separate thread, opening every camera takes too long to do in the UI thread
-		threading.Thread(target=self.scan_devices, daemon=True).start()
-
-	def scan_devices(self):
-		"""Find all cameras and check if they are infrared, runs outside of the UI thread"""
-		def is_gray(frame):
-			for row in frame:
-				for pixel in row:
-					if not pixel[0] == pixel[1] == pixel[2]:
-						return False
-			return True
-
-		def is_capture_device(path):
-			"""Check if the device can capture video, cameras also have metadata nodes that can't"""
-			try:
-				fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-				try:
-					# Ask the driver for its 104 byte v4l2_capability struct (VIDIOC_QUERYCAP)
-					caps = fcntl.ioctl(fd, 0x80685600, bytes(104))
-				finally:
-					os.close(fd)
-			except OSError:
-				# Let the regular checks report devices we can't query
-				return True
-
-			capabilities, device_caps = struct.unpack_from("II", caps, 84)
-
-			# Use the capabilities of this specific device node if the driver provides them (V4L2_CAP_DEVICE_CAPS)
-			if capabilities & 0x80000000:
-				capabilities = device_caps
-
-			# Check for V4L2_CAP_VIDEO_CAPTURE
-			return bool(capabilities & 0x1)
-
-		# GTK can only be used from the UI thread, so errors are passed on with idle_add
-		try:
-			import cv2
-		except Exception:
-			glib.idle_add(self.show_error, _("Error while importing OpenCV2"), _("Try reinstalling cv2"))
-			return
-
-		device_rows = []
-		try:
-			device_ids = os.listdir("/dev/v4l/by-path")
-		except Exception:
-			glib.idle_add(self.show_error, _("No webcams found on system"), _("Please configure your camera yourself if you are sure a compatible camera is connected"))
-			return
-
-		# Devices that have already been checked, by-path can contain multiple links to the same device
-		seen_devices = []
-
-		# Loop though all devices, sorted so the same link is picked every time
-		for dev in sorted(device_ids):
-			# The full path to the device is the default name
-			device_path = "/dev/v4l/by-path/" + dev
-			device_name = dev
-
-			# Skip links to a device we've already checked
-			real_path = os.path.realpath(device_path)
-			if real_path in seen_devices:
-				continue
-			seen_devices.append(real_path)
-
-			# Skip metadata nodes and other devices that can't capture video
-			if not is_capture_device(device_path):
-				continue
-
-			time.sleep(.5)
-
-			# Get the udevadm details to try to get a better name
-			udevadm = subprocess.check_output(["udevadm info -r --query=all -n " + device_path], shell=True).decode("utf-8")
-
-			# Loop though udevadm to search for a better name
-			for line in udevadm.split("\n"):
-				# Match it and encase it in quotes
-				re_name = re.search('product.*=(.*)$', line, re.IGNORECASE)
-				if re_name:
-					# The kernel cuts names off at 31 characters, which can leave a trailing colon
-					device_name = re_name.group(1).strip().rstrip(":").rstrip()
-
-			capture = cv2.VideoCapture(device_path)
-			is_open, frame = capture.read()
-			if not is_open:
-				device_rows.append([device_name, device_path, -9, _("No, camera can't be opened")])
-				continue
-
-			try:
-				if not is_gray(frame):
-					raise Exception()
-			except Exception:
-				device_rows.append([device_name, device_path, -5, _("No, not an infrared camera")])
-				capture.release()
-				continue
-
-			device_rows.append([device_name, device_path, 5, _("Yes, compatible infrared camera")])
-			capture.release()
-
-		device_rows = sorted(device_rows, key=lambda k: -k[2])
-
-		# Show the results from the UI thread
-		glib.idle_add(self.show_devices, device_rows)
-
-	def show_devices(self, device_rows):
-		"""Show the list of found cameras"""
-		self.loadinglabel = self.builder.get_object("loadinglabel")
-		self.devicelistbox = self.builder.get_object("devicelistbox")
-
-		self.treeview = gtk.TreeView()
-		self.treeview.set_vexpand(True)
-
-		# Set the columns
-		for i, column in enumerate([_("Camera identifier or path"), _("Recommended")]):
-			cell = gtk.CellRendererText()
-			cell.set_property("ellipsize", pango.EllipsizeMode.END)
-			col = gtk.TreeViewColumn(column, cell, text=i)
-			self.treeview.append_column(col)
-
-		# Add the treeview
-		self.devicelistbox.add(self.treeview)
-
-		# Create a datamodel
-		self.listmodel = gtk.ListStore(str, str, str, bool)
-
-		for device in device_rows:
-			is_gray = device[2] == 5
-			self.listmodel.append([device[0], device[3], device[1], is_gray])
-
-		self.treeview.set_model(self.listmodel)
-		self.treeview.set_cursor(0)
-
-		self.treeview.show()
-		self.loadinglabel.hide()
-		self.enable_next()
-
-	def execute_slide3(self):
-		try:
-			import cv2
-		except Exception:
-			self.show_error(_("Error while importing OpenCV2"), _("Try reinstalling cv2"))
-
-		selection = self.treeview.get_selection()
-		(listmodel, rowlist) = selection.get_selected_rows()
-		
-		if len(rowlist) != 1:
-			self.show_error(_("Error selecting camera"))
-   
-		device_path = listmodel.get_value(listmodel.get_iter(rowlist[0]), 2)
-		is_gray = listmodel.get_value(listmodel.get_iter(rowlist[0]), 3)
-
-		if is_gray:
-			# test if linux-enable-ir-emitter help should be displayed, 
-			# the user must click on the yes/no button which calls the method slide3_button_yes|no
-			self.capture = cv2.VideoCapture(device_path)
-			if not self.capture.isOpened():
-				self.show_error(_("The selected camera cannot be opened"), _("Try to select another one"))
-			self.capture.read()
-		else:  
-			# skip, the selected camera is not infrared
-			self.go_next_slide()
-
-	def slide3_button_yes(self, button):
-		self.capture.release()
-		self.go_next_slide()
-
-	def slide3_button_no(self, button):
-		self.capture.release()
-		self.builder.get_object("leiestatus").set_markup(_("Please visit\n<a href=\"https://github.com/EmixamPP/linux-enable-ir-emitter\">https://github.com/EmixamPP/linux-enable-ir-emitter</a>\nto enable your ir emitter"))
-		self.builder.get_object("leieyesbutton").hide()
-		self.builder.get_object("leienobutton").hide()
-
-	def execute_slide4(self):
-		selection = self.treeview.get_selection()
-		(listmodel, rowlist) = selection.get_selected_rows()
-
-		if len(rowlist) != 1:
-			self.show_error(_("Error selecting camera"))
-
-		device_path = listmodel.get_value(listmodel.get_iter(rowlist[0]), 2)
-		self.proc = subprocess.Popen("howdy set device_path " + device_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=True)
-
-		self.window.set_focus(self.builder.get_object("scanbutton"))
-
-	def on_scanbutton_click(self, button):
-		status = self.proc.wait(2)
-
-		# if status != 0:
-		# 	self.show_error(_("Error setting camera path"), _("Please set the camera path manually"))
-
-		self.dialog = gtk.MessageDialog(transient_for=self, modal=True)
-		self.dialog.set_title(_("Creating Model"))
-		self.dialog.props.text = _("Please look directly into the camera")
-		self.dialog.show_all()
-
-		# Wait a bit to allow the user to read the dialog
-		glib.timeout_add(600, self.run_add)
-
-	def run_add(self):
-		status, output = subprocess.getstatusoutput(["howdy add -y"])
-
-		print("howdy add output:")
-		print(output)
-
-		self.dialog.destroy()
-
-		if status != 0:
-			self.show_error(_("Can't save face model"), output)
-
-		glib.timeout_add(10, self.go_next_slide)
-
-	def execute_slide5(self):
-		self.enable_next()
-
-	def execute_slide6(self):
-		radio_buttons = self.builder.get_object("radiobalanced").get_group()
-		radio_selected = False
-		radio_certanty = 5.0
-
-		for button in radio_buttons:
-			if button.get_active():
-				radio_selected = gtk.Buildable.get_name(button)
-
-		if not radio_selected:
-			self.show_error(_("Error reading radio buttons"))
-		elif radio_selected == "radiofast":
-			radio_certanty = 4.2
-		elif radio_selected == "radiobalanced":
-			radio_certanty = 3.5
-		elif radio_selected == "radiosecure":
-			radio_certanty = 2.2
-
-		self.proc = subprocess.Popen("howdy set certainty " + str(radio_certanty), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=True)
-
-		self.nextbutton.hide()
-		self.builder.get_object("cancelbutton").hide()
-
-		finishbutton = self.builder.get_object("finishbutton")
-		finishbutton.show()
-		self.window.set_focus(finishbutton)
-
-		status = self.proc.wait(2)
-
-		if status != 0:
-			self.show_error(_("Error setting certainty"), _("Certainty is set to the default value, Howdy setup is complete"))
-
-	def enable_next(self):
-		self.nextbutton.set_sensitive(True)
-		self.window.set_focus(self.nextbutton)
-
-	def show_error(self, error, secon=""):
-		dialog = gtk.MessageDialog(transient_for=self, modal=True, message_type=gtk.MessageType.ERROR, buttons=gtk.ButtonsType.CLOSE)
-		dialog.set_title(_("Howdy Error"))
-		dialog.props.text = error
-		dialog.format_secondary_text(secon)
-
-		dialog.run()
-
-		dialog.destroy()
-		self.exit()
-
-	def exit(self, widget=None, context=None):
-		"""Cleanly exit"""
-		gtk.main_quit()
-		sys.exit(0)
+IR_EMITTER_URL = "https://github.com/EmixamPP/linux-enable-ir-emitter"
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Same presets as upstream howdy-gtk
+PRESETS = [
+    ("fast", "4.2", _("Fast"), _("Allows more fuzzy matches, but speeds up the scanning process greatly.")),
+    ("balanced", "3.5", _("Balanced"), _("Still relatively quick detection, but might not log you in when further away.")),
+    ("secure", "2.2", _("Secure"), _("The slightly safer option, but will take much longer to authenticate you.")),
+]
+
+
+def pill_button(label: str, suggested: bool = True) -> Gtk.Button:
+    button = Gtk.Button(label=label, halign=Gtk.Align.CENTER)
+    button.add_css_class("pill")
+    if suggested:
+        button.add_css_class("suggested-action")
+    return button
+
+
+class OnboardingDialog(Adw.Dialog):
+    def __init__(self, window) -> None:
+        super().__init__(title=_("Set up face unlock"), content_width=480, content_height=600)
+        self.window = window
+        self.client = window.client
+        self.status = window.status
+        self.camera_path = ""
+        self.camera_is_ir = False
+        self.camera_checks: list = []
+
+        self.nav = Adw.NavigationView()
+        self.toasts = Adw.ToastOverlay(child=self.nav)
+        self.set_child(self.toasts)
+        self.nav.add(self._welcome_page())
+
+    def toast(self, message: str) -> None:
+        self.toasts.add_toast(Adw.Toast(title=message, timeout=5))
+
+    def _page(self, title: str, child: Gtk.Widget, can_pop: bool = True) -> Adw.NavigationPage:
+        view = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=Adw.Clamp(child=child, maximum_size=480),
+                                                          hscrollbar_policy=Gtk.PolicyType.NEVER))
+        view.add_top_bar(Adw.HeaderBar())
+        page = Adw.NavigationPage.new(view, title)
+        page.set_can_pop(can_pop)
+        return page
+
+    def _column(self, *children: Gtk.Widget) -> Gtk.Box:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=6, margin_bottom=24,
+                      margin_start=12, margin_end=12)
+        for child in children:
+            box.append(child)
+        return box
+
+    # Welcome
+
+    def _welcome_page(self) -> Adw.NavigationPage:
+        has_data = self.status.get("dlib_data_present", True)
+        description = _("This guide helps you choose your camera, scan your face and decide how strict matching should be.")
+        if not has_data:
+            description += "\n\n" + _("Howdy's face recognition data files are missing. Reinstall the howdy package from your distribution, then open this guide again.")
+        status = Adw.StatusPage(title=_("Welcome to Howdy"), description=GLib.markup_escape_text(description))
+        try:
+            status.set_paintable(Gdk.Texture.new_from_filename(os.path.join(HERE, "logo.png")))
+        except GLib.Error:
+            status.set_icon_name("camera-web-symbolic")
+        start = pill_button(_("Get started"))
+        start.set_sensitive(has_data)
+        start.connect("clicked", lambda _b: self._go_camera())
+        status.set_child(start)
+        return self._page(_("Welcome"), status, can_pop=False)
+
+    # Camera
+
+    def _go_camera(self) -> None:
+        self.cam_stack = Gtk.Stack()
+        busy = Adw.StatusPage(title=_("Looking for cameras…"), description=_("Testing your cameras can take a few seconds."),
+                              child=Adw.Spinner(width_request=48, height_request=48, halign=Gtk.Align.CENTER))
+        self.cam_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.cam_stack.add_named(busy, "busy")
+        self.cam_stack.add_named(self.cam_list_box, "list")
+        intro = Gtk.Label(wrap=True, xalign=0, label=_(
+            "Howdy checks your cameras automatically. Pick the one to use for recognition. An infrared camera is recommended."))
+        self.cam_continue = pill_button(_("Continue"))
+        self.cam_continue.set_sensitive(False)
+        self.cam_continue.connect("clicked", self._on_camera_chosen)
+        self.cam_rescan = Gtk.Button(label=_("Scan again"), halign=Gtk.Align.CENTER, css_classes=["flat"])
+        self.cam_rescan.connect("clicked", lambda _b: self._scan_cameras())
+        page = self._page(_("Camera"), self._column(intro, self.cam_stack, self.cam_continue, self.cam_rescan))
+        self.nav.push(page)
+        self._scan_cameras()
+
+    def _scan_cameras(self) -> None:
+        self.cam_stack.set_visible_child_name("busy")
+        self.cam_continue.set_sensitive(False)
+        self.cam_rescan.set_sensitive(False)
+        self.client.list_cameras(True, self._on_cameras)
+
+    def _on_cameras(self, cameras, err: Optional[str]) -> None:
+        self.cam_rescan.set_sensitive(True)
+        child = self.cam_list_box.get_first_child()
+        while child:
+            self.cam_list_box.remove(child)
+            child = self.cam_list_box.get_first_child()
+        self.camera_checks = []
+        if err or not cameras:
+            if err:
+                self.toast(err)
+            self.cam_list_box.append(Adw.StatusPage(
+                icon_name="camera-disabled-symbolic", title=_("No cameras found"),
+                description=_("Connect a camera and scan again."), css_classes=["compact"]))
+            self.cam_stack.set_visible_child_name("list")
+            return
+        cameras = sorted(cameras, key=lambda c: not c[2])
+        group = Adw.PreferencesGroup()
+        first: Optional[Gtk.CheckButton] = None
+        for path, name, is_ir in cameras:
+            check = Gtk.CheckButton(valign=Gtk.Align.CENTER, group=first)
+            first = first or check
+            row = Adw.ActionRow(title=GLib.markup_escape_text(name), subtitle=GLib.markup_escape_text(path),
+                                activatable_widget=check)
+            row.add_prefix(check)
+            if is_ir:
+                badge = Gtk.Label(label=_("Infrared"), valign=Gtk.Align.CENTER, css_classes=["caption", "accent"])
+                row.add_suffix(badge)
+            group.add(row)
+            self.camera_checks.append((check, path, is_ir))
+        self.cam_list_box.append(group)
+        self.camera_checks[0][0].set_active(True)
+        self.cam_continue.set_sensitive(True)
+        self.cam_stack.set_visible_child_name("list")
+
+    def _on_camera_chosen(self, _button) -> None:
+        for check, path, is_ir in self.camera_checks:
+            if check.get_active():
+                self.camera_path, self.camera_is_ir = path, is_ir
+        if not self.camera_path:
+            return
+        self.cam_continue.set_sensitive(False)
+
+        def cb(_res, err):
+            self.cam_continue.set_sensitive(True)
+            if err:
+                self.toast(err)
+            else:
+                self._go_enroll()
+        self.client.set_config({"device_path": self.camera_path}, cb)
+
+    # Enrol
+
+    def _go_enroll(self) -> None:
+        description = _("Howdy saves a model of your face to recognise you. Look straight at the camera when you start the scan.")
+        if self.camera_is_ir:
+            description += "\n\n" + _("If the infrared emitter does not light up during the scan, see <a href=\"{url}\">linux-enable-ir-emitter</a>.").format(url=IR_EMITTER_URL)
+        self.enroll_status = Adw.StatusPage(icon_name="avatar-default-symbolic", title=_("Add your face"), description=description)
+        self.enroll_button = pill_button(_("Start face scan"))
+        self.enroll_button.connect("clicked", self._on_enroll)
+        spinner = Adw.Spinner(width_request=48, height_request=48, halign=Gtk.Align.CENTER)
+        self.enroll_stack = Gtk.Stack()
+        self.enroll_stack.add_named(self.enroll_button, "button")
+        self.enroll_stack.add_named(spinner, "spinner")
+        self.enroll_status.set_child(self.enroll_stack)
+        self.nav.push(self._page(_("Face scan"), self.enroll_status))
+
+    def _on_enroll(self, _button) -> None:
+        self.window.video_tab.stop()
+        self.enroll_status.set_title(_("Look directly at the camera"))
+        self.enroll_stack.set_visible_child_name("spinner")
+        self.set_can_close(False)
+
+        def cb(_res, err):
+            self.set_can_close(True)
+            if err:
+                self.enroll_status.set_title(_("Add your face"))
+                self.enroll_button.set_label(_("Try again"))
+                self.enroll_stack.set_visible_child_name("button")
+                self.toast(err)
+            else:
+                self._go_certainty()
+        self.client.add_model("", _("Initial model"), cb)
+
+    # Certainty
+
+    def _go_certainty(self) -> None:
+        group = Adw.PreferencesGroup()
+        self.preset_checks = []
+        first: Optional[Gtk.CheckButton] = None
+        for key, value, title, subtitle in PRESETS:
+            check = Gtk.CheckButton(valign=Gtk.Align.CENTER, group=first, active=key == "balanced")
+            first = first or check
+            row = Adw.ActionRow(title=title, subtitle=subtitle, activatable_widget=check, subtitle_lines=0)
+            row.add_prefix(check)
+            group.add(row)
+            self.preset_checks.append((check, value))
+        intro = Gtk.Label(wrap=True, xalign=0, label=_(
+            "Because of changes in angles, distance and other factors, a face match is never exactly the same as the stored face model. Choose how strict Howdy should be."))
+        button = pill_button(_("Continue"))
+        button.connect("clicked", self._on_certainty_chosen)
+        self.nav.push(self._page(_("Strictness"), self._column(intro, group, button), can_pop=False))
+
+    def _on_certainty_chosen(self, button) -> None:
+        value = next(v for c, v in self.preset_checks if c.get_active())
+        button.set_sensitive(False)
+
+        def cb(_res, err):
+            if err:
+                self.toast(err)
+            self._go_pam()
+        self.client.set_config({"certainty": value}, cb)
+
+    # System integration
+
+    def _go_pam(self) -> None:
+        manageable = self.status.get("pam_manageable", False) and not self.status.get("pam_blocked_reason")
+        status = Adw.StatusPage(icon_name="system-lock-screen-symbolic", title=_("Use your face to log in and unlock"))
+        enable = pill_button(_("Enable"))
+        skip = Gtk.Button(label=_("Skip for now") if manageable else _("Continue"), halign=Gtk.Align.CENTER, css_classes=["flat"])
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        if manageable:
+            status.set_description(_("Allow Howdy to be used for login, screen unlock and administrator prompts. You can change this later in Settings."))
+            box.append(enable)
+        else:
+            reason = self.status.get("pam_blocked_reason")
+            if reason:
+                status.set_description(_("This cannot be enabled automatically right now (blocked by: {}). You can change this later in Settings.").format(GLib.markup_escape_text(reason)))
+            else:
+                status.set_description(_("Automatic setup is not supported on this system. Add the line “auth sufficient pam_howdy.so” to your PAM configuration yourself; see Settings for details."))
+        box.append(skip)
+        status.set_child(box)
+        enable.connect("clicked", self._on_enable_pam)
+        skip.connect("clicked", lambda _b: self._go_done(False))
+        self.nav.push(self._page(_("System integration"), status, can_pop=False))
+
+    def _on_enable_pam(self, button) -> None:
+        button.set_sensitive(False)
+
+        def cb(_res, err):
+            button.set_sensitive(True)
+            if err:
+                self.toast(err)
+            else:
+                self._go_done(True)
+        self.client.set_pam_enabled(True, cb)
+
+    # Done
+
+    def _go_done(self, enabled: bool) -> None:
+        if enabled:
+            text = _("Howdy is now active on this computer. Try something you would normally type your password for, like running a command with sudo.")
+        else:
+            text = _("Your face is saved. Face login is not enabled yet; you can turn it on in Settings.")
+        status = Adw.StatusPage(icon_name="emblem-ok-symbolic", title=_("Setup is done"), description=text)
+        finish = pill_button(_("Finish"))
+        finish.connect("clicked", lambda _b: self.close())
+        status.set_child(finish)
+        self.nav.push(self._page(_("Done"), status, can_pop=False))

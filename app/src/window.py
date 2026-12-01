@@ -1,148 +1,186 @@
-# Opens and controls main ui window
-import gi
-import signal
-import sys
+"""Main window: header, banners and the three tabs."""
 import os
-import elevate
-import subprocess
+from typing import Optional
 
+from gi.repository import Adw, Gio, GLib, GObject, Gtk
+
+from client import Client
 from i18n import _
-import paths_factory
+from tab_models import ModelsTab
+from tab_settings import SettingsTab
+from tab_video import VideoTab
 
-# Make sure we have the libs we need
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
+UPSTREAM_URL = "https://github.com/boltgolt/howdy"
 
-# Import them
-from gi.repository import Gtk as gtk
-
-
-class MainWindow(gtk.Window):
-	def __init__(self):
-		"""Initialize the sticky window"""
-		# Make the class a GTK window
-		gtk.Window.__init__(self)
-
-		self.builder = gtk.Builder()
-		self.builder.add_from_file(paths_factory.main_window_wireframe_path())
-		self.builder.connect_signals(self)
-
-		self.window = self.builder.get_object("mainwindow")
-		self.userlist = self.builder.get_object("userlist")
-		self.modellistbox = self.builder.get_object("modellistbox")
-		self.opencvimage = self.builder.get_object("opencvimage")
-
-		self.window.connect("destroy", self.exit)
-		self.window.connect("delete_event", self.exit)
-
-		# Init capture for video tab
-		self.capture = None
-
-		# Create a treeview that will list the model data
-		self.treeview = gtk.TreeView()
-		self.treeview.set_vexpand(True)
-
-		# Set the columns
-		for i, column in enumerate([_("ID"), _("Created"), _("Label")]):
-			col = gtk.TreeViewColumn(column, gtk.CellRendererText(), text=i)
-			self.treeview.append_column(col)
-
-		# Add the treeview
-		self.modellistbox.add(self.treeview)
-
-		filelist = os.listdir(paths_factory.user_models_dir_path())
-		self.active_user = ""
-
-		self.userlist.items = 0
-
-		for file in filelist:
-			self.userlist.append_text(file[:-4])
-			self.userlist.items += 1
-
-			if not self.active_user:
-				self.active_user = file[:-4]
-
-		self.userlist.set_active(0)
-
-		# Fill the settings tab with the current config
-		self.load_settings()
-
-		self.window.show_all()
-
-		# Start GTK main loop
-		gtk.main()
-
-	def load_model_list(self):
-		"""(Re)load the model list"""
-
-		# Get username and default to none if there are no models at all yet
-		user = 'none'
-		if self.active_user: user = self.active_user
-
-		# Execute the list command to get the models
-		status, output = subprocess.getstatusoutput(["howdy list --plain -U " + user])
-
-		# Create a datamodel
-		self.listmodel = gtk.ListStore(str, str, str)
-
-		# If there was no error
-		if status == 0:
-			# Split the output per line
-			lines = output.split("\n")
-
-			# Add the models to the datamodel
-			for i in range(len(lines)):
-				items = lines[i].split(",")
-				if len(items) < 3: continue
-				self.listmodel.append(items)
-
-		self.treeview.set_model(self.listmodel)
-
-	def on_about_link(self, label, uri):
-		"""Open links on about page as a non-root user"""
-		try:
-			user = os.getlogin()
-		except Exception:
-			user = os.environ.get("SUDO_USER")
-
-		status, output = subprocess.getstatusoutput(["sudo -u " + user + " timeout 10 xdg-open " + uri])
-		return True
-
-	def exit(self, widget=None, context=None):
-		"""Cleanly exit"""
-		if self.capture is not None:
-			self.capture.release()
-
-		gtk.main_quit()
-		sys.exit(0)
+INSTALL_HINTS = {
+    "fedora": "sudo dnf install howdy-service",
+    "debian": "sudo apt install howdy-service",
+    "ubuntu": "sudo apt install howdy-service",
+    "arch": "your AUR helper: howdy-service",
+    "suse": "sudo zypper install howdy-service",
+}
 
 
-# Make sure we quit on a SIGINT
-signal.signal(signal.SIGINT, signal.SIG_DFL)
+def service_hint() -> str:
+    """Return a hint on how to install the host service, tailored to the distribution."""
+    base = _("The Howdy service is not available. Install the howdy-service package on your computer")
+    ids = []
+    try:
+        with open("/etc/os-release") as f:
+            for line in f:
+                key, _sep, value = line.partition("=")
+                if key in ("ID", "ID_LIKE"):
+                    ids += value.strip().strip('"').split()
+    except OSError:
+        pass
+    for distro in ids:
+        if distro in INSTALL_HINTS and not os.path.exists("/.flatpak-info"):
+            return f"{base} ({INSTALL_HINTS[distro]})."
+    return base + "."
 
-# Make sure we run as sudo
-elevate.elevate()
 
-# If no models have been created yet or when it is forced, start the onboarding
-if "--force-onboarding" in sys.argv or not os.path.exists(paths_factory.user_models_dir_path()):
-	import onboarding
-	onboarding.OnboardingWindow()
+class MainWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application, force_onboarding: bool = False) -> None:
+        super().__init__(application=app, title="Howdy", default_width=640, default_height=720)
+        self.set_size_request(360, 294)
+        self.client = Client()
+        self.status: dict = {}
+        self.caller = ""
+        self.onboarding = None
+        self._auto_onboarding_pending = not force_onboarding
+        self._have_models: Optional[bool] = None
 
-	sys.exit(0)
+        self.models_tab = ModelsTab(self)
+        self.video_tab = VideoTab(self)
+        self.settings_tab = SettingsTab(self)
 
-# Class is split so it isn't too long, import split functions
-import tab_models
-MainWindow.on_user_add = tab_models.on_user_add
-MainWindow.on_user_change = tab_models.on_user_change
-MainWindow.on_model_add = tab_models.on_model_add
-MainWindow.on_model_delete = tab_models.on_model_delete
-import tab_video
-MainWindow.on_page_switch = tab_video.on_page_switch
-MainWindow.capture_frame = tab_video.capture_frame
-import tab_settings
-MainWindow.load_settings = tab_settings.load_settings
-MainWindow.on_settings_changed = tab_settings.on_settings_changed
-MainWindow.on_settings_save = tab_settings.on_settings_save
+        self.stack = Adw.ViewStack()
+        self.stack.add_titled_with_icon(self.models_tab, "models", _("Models"), "avatar-default-symbolic")
+        self.stack.add_titled_with_icon(self.video_tab, "video", _("Video"), "camera-video-symbolic")
+        self.stack.add_titled_with_icon(self.settings_tab, "settings", _("Settings"), "emblem-system-symbolic")
+        self.stack.connect("notify::visible-child", self._on_page_changed)
 
-# Open the GTK window
-window = MainWindow()
+        switcher = Adw.ViewSwitcher(policy=Adw.ViewSwitcherPolicy.WIDE, stack=self.stack)
+        switcher_bar = Adw.ViewSwitcherBar(stack=self.stack)
+        header = Adw.HeaderBar(title_widget=switcher)
+
+        menu = Gio.Menu()
+        menu.append(_("Set up face unlock…"), "win.onboarding")
+        menu.append(_("About Howdy"), "win.about")
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
+                                       tooltip_text=_("Main menu")))
+
+        self.banner_service = Adw.Banner(title=service_hint())
+        self.banner_dlib = Adw.Banner(title=_(
+            "Howdy's face recognition data files are missing. Reinstall the howdy package from your distribution."))
+        self.banner_models = Adw.Banner(title=_("You have not set up face unlock yet."), button_label=_("Set up"))
+        self.banner_models.connect("button-clicked", lambda _b: self.open_onboarding())
+
+        toolbar = Adw.ToolbarView(content=self.stack)
+        toolbar.add_top_bar(header)
+        for banner in (self.banner_service, self.banner_dlib, self.banner_models):
+            toolbar.add_top_bar(banner)
+        toolbar.add_bottom_bar(switcher_bar)
+
+        self.toast_overlay = Adw.ToastOverlay(child=toolbar)
+        self.set_content(self.toast_overlay)
+
+        breakpoint_ = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 550sp"))
+        breakpoint_.add_setter(switcher_bar, "reveal", True)
+        no_widget = GObject.Value()
+        no_widget.init(Gtk.Widget)
+        no_widget.set_object(None)
+        breakpoint_.add_setter(header, "title-widget", no_widget)
+        self.add_breakpoint(breakpoint_)
+
+        for name, handler in (("onboarding", lambda *a: self.open_onboarding()), ("about", lambda *a: self.show_about())):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", handler)
+            self.add_action(action)
+
+        self.connect("close-request", self._on_close)
+        self.client.connect("changed", self._on_changed)
+        self.client.connect("availability", lambda _c, _a: self.refresh_all())
+
+        self.refresh_all()
+        if force_onboarding:
+            GLib.idle_add(self.open_onboarding)
+
+    def toast(self, message: str) -> None:
+        self.toast_overlay.add_toast(Adw.Toast(title=message, timeout=5))
+
+    def refresh_all(self) -> None:
+        self.refresh_status(lambda: (self.models_tab.reload(), self.settings_tab.reload()))
+
+    def refresh_status(self, done=None) -> None:
+        def cb(status, err):
+            self.status = status or {}
+            self.caller = self.status.get("caller", "")
+            ok = err is None
+            self.banner_service.set_revealed(not ok)
+            self.banner_dlib.set_revealed(ok and not self.status.get("dlib_data_present", True))
+            self.stack.set_sensitive(ok)
+            if not ok:
+                self._have_models = None
+                self.banner_models.set_revealed(False)
+            self.video_tab.on_status(self.status)
+            self.settings_tab.on_status(self.status)
+            if ok and done:
+                done()
+        self.client.get_status(cb)
+
+    def on_own_models(self, count: int) -> None:
+        """Called by the models tab after loading the models of the calling user."""
+        self._have_models = count > 0
+        self.banner_models.set_revealed(count == 0)
+        if count == 0 and self._auto_onboarding_pending:
+            self._auto_onboarding_pending = False
+            self.open_onboarding()
+
+    def _on_changed(self, _client, what: str) -> None:
+        if what == "models":
+            self.models_tab.reload()
+        else:
+            self.refresh_status(lambda: self.settings_tab.reload(only_if_clean=True))
+
+    def _on_page_changed(self, *_args) -> None:
+        if self.stack.get_visible_child_name() == "video":
+            self.video_tab.start()
+        else:
+            self.video_tab.stop()
+
+    def _on_close(self, _win) -> bool:
+        self.video_tab.stop()
+        return False
+
+    def open_onboarding(self) -> None:
+        from onboarding import OnboardingDialog
+        if self.onboarding is not None or not self.client.available:
+            if not self.client.available:
+                self.toast(_("The Howdy service is not available."))
+            return
+        self.video_tab.stop()
+        self.onboarding = OnboardingDialog(self)
+        self.onboarding.connect("closed", self._on_onboarding_closed)
+        self.onboarding.present(self)
+
+    def _on_onboarding_closed(self, _dialog) -> None:
+        self.onboarding = None
+        self._on_page_changed()
+        self.refresh_all()
+
+    def show_about(self) -> None:
+        about = Adw.AboutDialog(
+            application_name="Howdy",
+            application_icon="org.howdy.HowdyGtk",
+            developer_name="Howdy contributors",
+            version=self.status.get("howdy_version", ""),
+            comments=_("Facial authentication for Linux"),
+            website=UPSTREAM_URL,
+            issue_url=UPSTREAM_URL + "/issues",
+            license_type=Gtk.License.MIT_X11,
+            copyright="© 2018 boltgolt",
+        )
+        about.add_link(_("Original howdy-gtk by boltgolt"), UPSTREAM_URL)
+        about.add_credit_section(_("Based on howdy-gtk by boltgolt"), ["boltgolt https://github.com/boltgolt"])
+        about.present(self)

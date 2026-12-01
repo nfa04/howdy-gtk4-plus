@@ -1,115 +1,52 @@
-project('howdy-gtk', license: 'MIT', version: '1.0.1', meson_version: '>= 0.61.0')
+project('howdy-gtk', license: 'MIT', version: '2.0.0', meson_version: '>= 0.61.0')
 
-dlibdatadir = get_option('dlib_data_dir') != '' ? get_option('dlib_data_dir') : join_paths(get_option('prefix'), get_option('datadir'), 'dlib-data')
-confdir = get_option('config_dir') != '' ? get_option('config_dir') : join_paths(get_option('prefix'), get_option('sysconfdir'), 'howdy')
-usermodelsdir = get_option('user_models_dir') != '' ? get_option('user_models_dir') : join_paths(confdir, 'models')
+datadir = get_option('prefix') / get_option('datadir')
+appdir = datadir / 'howdy-gtk'
+py = import('python').find_installation()
 
-paths_dict = {
-    'config_dir': confdir,
-    'dlib_data_dir': dlibdatadir,
-    'user_models_dir': usermodelsdir
-}
-
-datadir = get_option('prefix') / get_option('datadir') / 'howdy-gtk'
-py_conf = configuration_data(paths_dict)
-py_conf.set('data_dir', datadir)
-
-
-py_paths = configure_file(
-    input: 'src/paths.py.in',
-    output: 'paths.py',
-    configuration: py_conf,
-)
-
-sources = files(
-    'src/authsticky.py',
-    'src/i18n.py',
-    'src/init.py',
-    'src/onboarding.py',
-    'src/paths_factory.py',
-    'src/tab_models.py',
-    'src/tab_settings.py',
-    'src/tab_video.py',
-    'src/window.py',
-)
-
-py = import('python').find_installation(
-    # modules: ['gi', 'elevate']
-)
-
-if get_option('install_in_site_packages')
-    pysourcesinstalldir = join_paths(py.get_install_dir(), 'howdy-gtk')
-else
-    pysourcesinstalldir = get_option('py_sources_dir') != '' ? get_option('py_sources_dir') / 'howdy-gtk' : join_paths(get_option('prefix'), get_option('libdir'), 'howdy-gtk')
-endif
-
-if get_option('install_in_site_packages')
-    py.install_sources(
-        sources,
-        py_paths,
-        subdir: 'howdy-gtk',
-        install_tag: 'py_sources',
-    )
-else
-    install_data(
-        sources,
-        py_paths,
-        install_dir: pysourcesinstalldir,
-        install_mode: 'r--r--r--',
-        install_tag: 'py_sources',
-    )
-endif
-
-logos = files(
-    'src/logo.png',
-    'src/logo_about.png',
-)
-install_data(logos, install_dir: datadir)
-
-# Desktop entry so the app can be found and its windows get an icon
-desktop_file = configure_file(
-    input: 'src/howdy-gtk.desktop.in',
-    output: 'howdy-gtk.desktop',
-    configuration: {'data_dir': datadir}
-)
 install_data(
-    desktop_file,
-    install_dir: get_option('prefix') / get_option('datadir') / 'applications',
-    install_mode: 'rw-r--r--',
+    files(
+        'src/client.py',
+        'src/i18n.py',
+        'src/init.py',
+        'src/onboarding.py',
+        'src/tab_models.py',
+        'src/tab_settings.py',
+        'src/tab_video.py',
+        'src/window.py',
+        'src/logo.png',
+        'src/logo_about.png',
+    ),
+    install_dir: appdir,
 )
 
-interface_files = files(
-    'src/main.glade',
-    'src/onboarding.glade',
-)
-install_data(interface_files, install_dir: datadir)
-
-cli_path = join_paths(pysourcesinstalldir, 'init.py')
-conf_data = configuration_data({ 'script_path': cli_path, 'python_path': py.full_path() })
-
-bin_name = 'howdy-gtk'
-bin = configure_file(
+# Launcher
+launcher = configure_file(
     input: 'bin/howdy-gtk.in',
-    output: bin_name,
-    configuration: conf_data
+    output: 'howdy-gtk',
+    configuration: {
+        'python_path': py.full_path(),
+        'script_path': appdir / 'init.py',
+    },
 )
-install_data(
-  bin,
-  install_mode: 'rwxr-xr-x',
-  install_dir: get_option('prefix') / get_option('bindir'),
-  install_tag: 'bin',
-)
+install_data(launcher, install_dir: get_option('prefix') / get_option('bindir'), install_mode: 'rwxr-xr-x')
 
-if get_option('with_polkit')
-    polkit_config = configure_file(
-        input: 'src/polkit/com.github.boltgolt.howdy-gtk.policy.in',
-        output: 'com.github.boltgolt.howdy-gtk.policy',
-        configuration: {'script_path': cli_path, 'python_path': py.full_path()}
-    )
-    install_data(
-        polkit_config,
-        install_dir: get_option('prefix') / get_option('datadir') / 'polkit-1' / 'actions',
-        install_mode: 'rw-r--r--',
-        install_tag: 'polkit',
-    )
-endif
+# Desktop entry, AppStream metadata and icon
+desktop = configure_file(
+    input: 'data/org.howdy.HowdyGtk.desktop.in',
+    output: 'org.howdy.HowdyGtk.desktop',
+    copy: true,
+)
+install_data(desktop, install_dir: datadir / 'applications')
+
+metainfo = configure_file(
+    input: 'data/org.howdy.HowdyGtk.metainfo.xml.in',
+    output: 'org.howdy.HowdyGtk.metainfo.xml',
+    copy: true,
+)
+install_data(metainfo, install_dir: datadir / 'metainfo')
+
+install_data(
+    'data/icons/hicolor/256x256/apps/org.howdy.HowdyGtk.png',
+    install_dir: datadir / 'icons' / 'hicolor' / '256x256' / 'apps',
+)

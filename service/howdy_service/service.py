@@ -53,6 +53,8 @@ class Service:
         connection.register_object(OBJECT_PATH, self.node.interfaces[0], self._on_method_call, None, None)
 
     def _arm_idle(self) -> None:
+        if self.dev:  # no bus activation on the session bus, so stay up
+            return
         if self.idle_timer:
             GLib.source_remove(self.idle_timer)
         self.idle_timer = GLib.timeout_add_seconds(IDLE_SECONDS, self._on_idle)

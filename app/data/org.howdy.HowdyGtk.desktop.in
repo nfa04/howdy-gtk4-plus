@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Howdy
+Comment=Set up face recognition for login and unlock
+Exec=howdy-gtk
+Icon=org.howdy.HowdyGtk
+Terminal=false
+Categories=GTK;Settings;Security;
+Keywords=face;howdy;login;unlock;camera;biometric;
+StartupNotify=true
+StartupWMClass=org.howdy.HowdyGtk

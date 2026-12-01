@@ -1,63 +1,262 @@
-import configparser
-import subprocess
+"""Settings tab: system integration, camera and recognition options."""
+from typing import Optional
+
+from gi.repository import Adw, GLib, Gtk
 
 from i18n import _
-import paths_factory
 
-from gi.repository import Gtk as gtk
-
-
-def load_settings(self):
-	"""Fill the settings tab with the values from the config file"""
-	config = configparser.ConfigParser()
-	config.read(paths_factory.config_file_path())
-
-	# Setting the widgets triggers the changed handler, ignore it while loading
-	self.settings_loading = True
-
-	# Fallbacks are the same as the ones used in compare.py
-	self.builder.get_object("settingsenabled").set_active(not config.getboolean("core", "disabled", fallback=False))
-	self.builder.get_object("settingscertainty").set_value(config.getfloat("video", "certainty", fallback=3.5))
-	self.builder.get_object("settingstimeout").set_value(config.getint("video", "timeout", fallback=4))
-	self.builder.get_object("settingsdarkthreshold").set_value(config.getfloat("video", "dark_threshold", fallback=60))
-	self.builder.get_object("settingsabortssh").set_active(config.getboolean("core", "abort_if_ssh", fallback=True))
-	self.builder.get_object("settingsabortlid").set_active(config.getboolean("core", "abort_if_lid_closed", fallback=True))
-
-	self.settings_loading = False
-
-	# Nothing to save until something has been changed
-	self.builder.get_object("settingssave").set_sensitive(False)
+BOOL_KEYS = ("abort_if_ssh", "abort_if_lid_closed", "detection_notice")
+BLOCK_REASONS = {
+    "with-pam-u2f-2fa": _("Not available while a security key (pam-u2f) is required as a second factor, because a face match would bypass it."),
+}
 
 
-def on_settings_changed(self, widget, *args):
-	"""Allow saving once a setting has been changed"""
-	if not self.settings_loading:
-		self.builder.get_object("settingssave").set_sensitive(True)
+def parse_bool(value: str, default: bool = False) -> bool:
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in ("true", "yes", "1", "on")
 
 
-def on_settings_save(self, button):
-	"""Write the settings to the config file through the howdy cli"""
-	settings = {
-		# The switch enables Howdy, the config option disables it
-		"disabled": "false" if self.builder.get_object("settingsenabled").get_active() else "true",
-		"certainty": str(round(self.builder.get_object("settingscertainty").get_value(), 1)),
-		"timeout": str(int(self.builder.get_object("settingstimeout").get_value())),
-		"dark_threshold": str(int(self.builder.get_object("settingsdarkthreshold").get_value())),
-		"abort_if_ssh": "true" if self.builder.get_object("settingsabortssh").get_active() else "false",
-		"abort_if_lid_closed": "true" if self.builder.get_object("settingsabortlid").get_active() else "false"
-	}
+def fmt_bool(value: bool) -> str:
+    return "true" if value else "false"
 
-	for name, value in settings.items():
-		status, output = subprocess.getstatusoutput(["howdy set " + name + " " + value])
 
-		if status != 0:
-			dialog = gtk.MessageDialog(transient_for=self, modal=True, message_type=gtk.MessageType.ERROR, buttons=gtk.ButtonsType.CLOSE)
-			dialog.set_title(_("Howdy Error"))
-			dialog.props.text = _("Error while saving setting {}, error code {}: \n\n").format(name, str(status))
-			dialog.format_secondary_text(output)
-			dialog.run()
-			dialog.destroy()
-			break
+class SettingsTab(Adw.PreferencesPage):
+    def __init__(self, window) -> None:
+        super().__init__()
+        self.window = window
+        self._loading = False
+        self._loaded: dict = {}
+        self._cameras: list = []  # (path, name, is_ir)
+        self._device_path = ""
 
-	# Reload so the tab shows what has actually been saved
-	self.load_settings()
+        # System integration
+        self.pam_row = Adw.SwitchRow(title=_("Use face recognition to log in and unlock"))
+        self.pam_row.connect("notify::active", self._on_pam_toggled)
+        self.pam_help = Adw.ExpanderRow(title=_("Set up manually"), visible=False)
+        help_row = Adw.ActionRow(title=_("Add this line to your PAM configuration"), subtitle="auth sufficient pam_howdy.so",
+                                 subtitle_selectable=True)
+        help_row.add_css_class("monospace")
+        self.pam_help.add_row(help_row)
+        self.pam_help.add_row(Adw.ActionRow(
+            title=_("Place it near the top of the auth section of the files used for login and unlocking, for example /etc/pam.d/system-auth."),
+            title_lines=0))
+        keyring = Adw.ActionRow(title=_("Face login does not unlock the GNOME keyring"),
+                                subtitle=_("Saved passwords stay locked until you enter your password."),
+                                title_lines=0, subtitle_lines=0)
+        keyring.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic"))
+        self.test_button = Gtk.Button(label=_("Test"), valign=Gtk.Align.CENTER)
+        self.test_button.connect("clicked", self._on_test)
+        test_row = Adw.ActionRow(title=_("Test face recognition"),
+                                 subtitle=_("Checks that the system recognises you through the login stack."))
+        test_row.add_suffix(self.test_button)
+        test_row.set_activatable_widget(self.test_button)
+        system = Adw.PreferencesGroup(title=_("System integration"))
+        for row in (self.pam_row, self.pam_help, test_row, keyring):
+            system.add(row)
+        self.add(system)
+
+        # Camera
+        self.camera_row = Adw.ComboRow(title=_("Camera"), model=Gtk.StringList())
+        self.camera_row.connect("notify::selected", self._on_edited)
+        self.detect_button = Gtk.Button(label=_("Detect IR cameras"), valign=Gtk.Align.CENTER)
+        self.detect_button.connect("clicked", self._on_detect)
+        self.detect_spinner = Adw.Spinner(visible=False)
+        self.camera_row.add_suffix(self.detect_spinner)
+        self.camera_row.add_suffix(self.detect_button)
+        camera = Adw.PreferencesGroup(title=_("Camera"))
+        camera.add(self.camera_row)
+        self.add(camera)
+
+        # Recognition
+        self.enabled_row = Adw.SwitchRow(title=_("Use face authentication"))
+        self.certainty_row = Adw.SpinRow.new_with_range(1, 10, 0.1)
+        self.certainty_row.set_title(_("Certainty"))
+        self.certainty_row.set_subtitle(_("How close a face has to match a saved model. Lower is stricter, values above 5 are not recommended."))
+        self.certainty_row.set_digits(1)
+        self.timeout_row = Adw.SpinRow.new_with_range(1, 60, 1)
+        self.timeout_row.set_title(_("Timeout in seconds"))
+        self.timeout_row.set_subtitle(_("How long to look for a known face before falling back to the password."))
+        self.dark_row = Adw.SpinRow.new_with_range(0, 100, 1)
+        self.dark_row.set_title(_("Dark frame threshold in %"))
+        self.dark_row.set_subtitle(_("Frames darker than this are skipped. Lower this if all frames are reported as too dark."))
+        self.ssh_row = Adw.SwitchRow(title=_("Disable in remote (SSH) sessions"))
+        self.lid_row = Adw.SwitchRow(title=_("Disable when the laptop lid is closed"))
+        self.notice_row = Adw.SwitchRow(title=_("Show notice while scanning"),
+                                        subtitle=_("Shows a message in the terminal while Howdy looks for your face."))
+        recognition = Adw.PreferencesGroup(title=_("Recognition"))
+        for row in (self.enabled_row, self.certainty_row, self.timeout_row, self.dark_row, self.ssh_row, self.lid_row, self.notice_row):
+            recognition.add(row)
+        for row in (self.enabled_row, self.ssh_row, self.lid_row, self.notice_row):
+            row.connect("notify::active", self._on_edited)
+        for row in (self.certainty_row, self.timeout_row, self.dark_row):
+            row.connect("notify::value", self._on_edited)
+        self.add(recognition)
+
+        self.apply_button = Gtk.Button(label=_("Apply"), halign=Gtk.Align.CENTER, sensitive=False,
+                                       css_classes=["suggested-action", "pill"])
+        self.apply_button.connect("clicked", self._on_apply)
+        apply_group = Adw.PreferencesGroup()
+        apply_group.add(self.apply_button)
+        self.add(apply_group)
+
+    # Loading
+
+    def on_status(self, status: dict) -> None:
+        self._loading = True
+        enabled = bool(status.get("pam_enabled", False))
+        backend = status.get("pam_backend", "")
+        blocked = status.get("pam_blocked_reason", "")
+        manageable = bool(status.get("pam_manageable", False))
+        self.pam_row.set_active(enabled)
+        self.pam_row.set_subtitle(_("Backend: {}").format(backend) if backend else "")
+        self.pam_row.set_sensitive(manageable and not blocked)
+        self.pam_help.set_visible(not manageable or backend == "manual")
+        if blocked:
+            self.pam_row.set_subtitle(BLOCK_REASONS.get(blocked, _("Blocked by: {}").format(blocked)))
+        elif not manageable:
+            self.pam_row.set_subtitle(_("Automatic setup is not supported on this system ({}). Use the instructions below.").format(backend or _("unknown backend")))
+        self._loading = False
+
+    def reload(self, only_if_clean: bool = False) -> None:
+        if only_if_clean and self.apply_button.get_sensitive():
+            return
+        self.window.client.get_config(self._on_config)
+
+    def _on_config(self, config: Optional[dict], err: Optional[str]) -> None:
+        if err:
+            self.window.toast(err)
+            return
+        self._loading = True
+        self.enabled_row.set_active(not parse_bool(config.get("disabled"), False))
+        self.certainty_row.set_value(float(config.get("certainty") or 3.5))
+        self.timeout_row.set_value(float(config.get("timeout") or 4))
+        self.dark_row.set_value(float(config.get("dark_threshold") or 60))
+        self.ssh_row.set_active(parse_bool(config.get("abort_if_ssh"), True))
+        self.lid_row.set_active(parse_bool(config.get("abort_if_lid_closed"), True))
+        self.notice_row.set_active(parse_bool(config.get("detection_notice"), False))
+        self._device_path = config.get("device_path", "")
+        self._loading = False
+        self._loaded = self._current()
+        self._loaded["device_path"] = self._device_path
+        self.window.client.list_cameras(False, self._on_cameras)
+
+    def _on_cameras(self, cameras, err: Optional[str]) -> None:
+        if err:
+            self.window.toast(err)
+            cameras = []
+        self._set_cameras(list(cameras or []), self._device_path)
+
+    def _set_cameras(self, cameras: list, selected_path: str) -> None:
+        if selected_path and selected_path not in [c[0] for c in cameras]:
+            cameras.append((selected_path, selected_path, False))
+        self._cameras = cameras
+        labels = [f"{name} ({_('IR')})" if ir else name for _path, name, ir in cameras]
+        self._loading = True
+        self.camera_row.set_model(Gtk.StringList.new(labels))
+        for i, cam in enumerate(cameras):
+            if cam[0] == selected_path:
+                self.camera_row.set_selected(i)
+        self._device_path = selected_path
+        self._loading = False
+        self._update_camera_subtitle()
+        self._update_dirty()
+
+    def _selected_path(self) -> str:
+        i = self.camera_row.get_selected()
+        return self._cameras[i][0] if 0 <= i < len(self._cameras) else self._device_path
+
+    def _update_camera_subtitle(self) -> None:
+        self.camera_row.set_subtitle(GLib.markup_escape_text(self._selected_path()))
+
+    def _on_detect(self, _button) -> None:
+        self.detect_button.set_sensitive(False)
+        self.detect_spinner.set_visible(True)
+        keep = self._selected_path()
+
+        def cb(cameras, err):
+            self.detect_button.set_sensitive(True)
+            self.detect_spinner.set_visible(False)
+            if err:
+                self.window.toast(err)
+                return
+            self._set_cameras(list(cameras), keep)
+            count = sum(1 for c in cameras if c[2])
+            self.window.toast(_("Found {} infrared camera(s)").format(count) if count else _("No infrared camera found"))
+        self.window.client.list_cameras(True, cb)
+
+    # Editing
+
+    def _current(self) -> dict:
+        return {
+            "disabled": fmt_bool(not self.enabled_row.get_active()),
+            "certainty": f"{self.certainty_row.get_value():.1f}",
+            "timeout": str(int(self.timeout_row.get_value())),
+            "dark_threshold": str(int(self.dark_row.get_value())),
+            "abort_if_ssh": fmt_bool(self.ssh_row.get_active()),
+            "abort_if_lid_closed": fmt_bool(self.lid_row.get_active()),
+            "detection_notice": fmt_bool(self.notice_row.get_active()),
+            "device_path": self._selected_path(),
+        }
+
+    def _changes(self) -> dict:
+        current = self._current()
+        return {k: v for k, v in current.items() if self._loaded.get(k) != v}
+
+    def _update_dirty(self) -> None:
+        self.apply_button.set_sensitive(bool(self._changes()))
+
+    def _on_edited(self, *_args) -> None:
+        if self._loading:
+            return
+        self._update_camera_subtitle()
+        self._update_dirty()
+
+    def _on_apply(self, _button) -> None:
+        changes = self._changes()
+        if not changes:
+            return
+        self.apply_button.set_sensitive(False)
+
+        def cb(_res, err):
+            if err:
+                self.window.toast(err)
+                self._update_dirty()
+                return
+            self.window.toast(_("Settings saved"))
+            self._loaded = self._current()
+            self._update_dirty()
+        self.window.client.set_config(changes, cb)
+
+    # System integration
+
+    def _on_pam_toggled(self, *_args) -> None:
+        if self._loading:
+            return
+        wanted = self.pam_row.get_active()
+        self.pam_row.set_sensitive(False)
+
+        def cb(_res, err):
+            if err:
+                self.window.toast(err)
+                self._loading = True
+                self.pam_row.set_active(not wanted)
+                self._loading = False
+            else:
+                self.window.toast(_("Face login enabled") if wanted else _("Face login disabled"))
+            self.pam_row.set_sensitive(True)
+        self.window.client.set_pam_enabled(wanted, cb)
+
+    def _on_test(self, _button) -> None:
+        self.test_button.set_sensitive(False)
+        self.window.toast(_("Look at the camera and follow any prompt…"))
+
+        def cb(ok, err):
+            self.test_button.set_sensitive(True)
+            if err:
+                self.window.toast(err)
+            elif ok:
+                self.window.toast(_("Face recognition works"))
+            else:
+                self.window.toast(_("Your face was not recognised"))
+        self.window.client.verify(cb)

@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Headless client test against fake_service.py (run it first, with HOWDY_GTK_SESSION_BUS=1)."""
+import os
+import sys
+
+os.environ["HOWDY_GTK_SESSION_BUS"] = "1"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+
+from gi.repository import GLib
+
+from client import Client
+
+loop = GLib.MainLoop()
+c = Client()
+results = {}
+steps = []
+
+
+def step(name, fn):
+    steps.append((name, fn))
+
+
+def run_next(*_a):
+    if not steps:
+        loop.quit()
+        return
+    name, fn = steps.pop(0)
+    def cb(res, err):
+        results[name] = (res, err)
+        print(f"{name}: {res!r} err={err}")
+        run_next()
+    fn(cb)
+
+
+me = GLib.get_user_name()
+step("status", c.get_status)
+step("users", c.list_users)
+step("models0", lambda cb: c.list_models("", cb))
+step("add", lambda cb: c.add_model("", "test", cb))
+step("models1", lambda cb: c.list_models("", cb))
+step("remove", lambda cb: c.remove_model("", 1, cb))
+step("models2", lambda cb: c.list_models("", cb))
+step("cams", lambda cb: c.list_cameras(True, cb))
+step("setcfg", lambda cb: c.set_config({"certainty": "2.2"}, cb))
+step("badcfg", lambda cb: c.set_config({"nope": "1"}, cb))
+step("getcfg", c.get_config)
+step("pam", lambda cb: c.set_pam_enabled(True, cb))
+step("verify", c.verify)
+GLib.timeout_add(100, lambda: (run_next(), False)[1])
+GLib.timeout_add(30000, loop.quit)
+loop.run()
+
+r = lambda k: results[k][0]
+assert results["status"][1] is None and r("status")["caller"] == me
+assert me in r("users")
+assert len(r("models1")) == len(r("models0")) + 1 and len(r("models2")) == len(r("models0"))
+assert any(cam[2] for cam in r("cams"))
+assert results["badcfg"][1] and "unknown key" in results["badcfg"][1]
+assert r("getcfg")["certainty"] == "2.2"
+assert r("verify") is True
+print("OK")
