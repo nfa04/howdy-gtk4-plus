@@ -1,0 +1,93 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.howdy.FaceUnlock1 — narrow, polkit-guarded host API for managing Howdy.
+  Bus: system. Object path: /org/howdy/FaceUnlock1
+
+  "user" arguments: "" means the calling user (resolved from the D-Bus
+  connection's Unix UID, never trusted from the client). A non-empty user that
+  differs from the caller requires org.howdy.FaceUnlock1.manage-others.
+
+  Errors (D-Bus error names):
+    org.howdy.FaceUnlock1.Error.NotAuthorized   polkit denied / dismissed
+    org.howdy.FaceUnlock1.Error.InvalidArgs     validation failed
+    org.howdy.FaceUnlock1.Error.HowdyFailed     howdy CLI returned non-zero (message = its output)
+    org.howdy.FaceUnlock1.Error.Unsupported     e.g. SetPamEnabled on the "manual" backend
+    org.howdy.FaceUnlock1.Error.Busy            another camera/howdy operation is running
+-->
+<node>
+  <interface name="org.howdy.FaceUnlock1">
+
+    <!-- No auth. Keys:
+         howdy_version s, pam_backend s ("authselect"|"pam-auth-update"|"manual"),
+         pam_enabled b, pam_manageable b, pam_blocked_reason s ("" or e.g. "with-pam-u2f-2fa"),
+         dlib_data_present b, device_path s, howdy_disabled b, caller s (username) -->
+    <method name="GetStatus">
+      <arg name="status" type="a{sv}" direction="out"/>
+    </method>
+
+    <!-- No auth. Usernames that have a model file in the models dir. -->
+    <method name="ListUsers">
+      <arg name="users" type="as" direction="out"/>
+    </method>
+
+    <!-- Own user: no auth. Other user: manage-others. Each entry: (id, created, label). -->
+    <method name="ListModels">
+      <arg name="user" type="s" direction="in"/>
+      <arg name="models" type="a(uss)" direction="out"/>
+    </method>
+
+    <!-- Own user: manage-own. Other: manage-others. Opens the camera for several seconds.
+         Clients must call with a long timeout (>= 120 s). Returns the new model id. -->
+    <method name="AddModel">
+      <arg name="user" type="s" direction="in"/>
+      <arg name="label" type="s" direction="in"/>
+      <arg name="id" type="u" direction="out"/>
+    </method>
+
+    <method name="RemoveModel">
+      <arg name="user" type="s" direction="in"/>
+      <arg name="id" type="u" direction="in"/>
+    </method>
+
+    <method name="ClearModels">
+      <arg name="user" type="s" direction="in"/>
+    </method>
+
+    <!-- No auth. Each entry: (path, name, is_ir). path is a stable /dev/v4l/by-path/* link
+         (falls back to /dev/videoN). probe=true opens each capture node to classify IR
+         (grayscale frames) — slow, run only on request. -->
+    <method name="ListCameras">
+      <arg name="probe" type="b" direction="in"/>
+      <arg name="cameras" type="a(ssb)" direction="out"/>
+    </method>
+
+    <!-- No auth. Whitelisted keys only:
+         disabled, certainty, timeout, dark_threshold, abort_if_ssh,
+         abort_if_lid_closed, device_path, detection_notice -->
+    <method name="GetConfig">
+      <arg name="config" type="a{ss}" direction="out"/>
+    </method>
+
+    <!-- configure. Validates every key/value before writing anything; applies via `howdy set`. -->
+    <method name="SetConfig">
+      <arg name="changes" type="a{ss}" direction="in"/>
+    </method>
+
+    <!-- configure. Enables/disables pam_howdy through the detected PAM backend. -->
+    <method name="SetPamEnabled">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+
+    <!-- verify (auth_self, never retained): forces a real polkit authentication, which runs
+         the system-auth stack and therefore Howdy. Returns true if authenticated. -->
+    <method name="Verify">
+      <arg name="authenticated" type="b" direction="out"/>
+    </method>
+
+    <!-- Emitted after any successful mutating call. what: "models"|"config"|"pam" -->
+    <signal name="Changed">
+      <arg name="what" type="s"/>
+    </signal>
+  </interface>
+</node>
