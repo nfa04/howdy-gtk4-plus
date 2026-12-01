@@ -102,7 +102,83 @@
       <arg name="details" type="s" direction="out"/>
     </method>
 
-    <!-- Emitted after any successful mutating call. what: "models"|"config"|"pam" -->
+    <!-- ===== Unlock policy ("cooldown"), see docs/ROADMAP.md §1 ===== -->
+
+    <!-- No auth. Keys (all present):
+         require_password_after_boot b (default true),
+         face_window_minutes i (default 60; 0 = no time limit),
+         allow_login_screen b (default false), allow_lock_screen b (true),
+         allow_sudo b (true), allow_polkit b (true), allow_other b (true) -->
+    <method name="GetPolicy">
+      <arg name="policy" type="a{sv}" direction="out"/>
+    </method>
+
+    <!-- configure. Partial update; unknown keys / wrong types / face_window_minutes outside
+         0..1440 → InvalidArgs, nothing written. -->
+    <method name="SetPolicy">
+      <arg name="changes" type="a{sv}" direction="in"/>
+    </method>
+
+    <!-- No auth, caller only. What the gate would decide right now for the caller at the
+         lock screen. Keys: face_allowed b, reason s ("ok"|"after-boot"|"window-expired"|
+         "place-disabled"|"not-locked"|"gate-missing"), locked_since x (unix seconds, 0 if not
+         locked), window_ends x (unix seconds, 0 if no limit or not locked). -->
+    <method name="GetPolicyState">
+      <arg name="state" type="a{sv}" direction="out"/>
+    </method>
+
+    <!-- ===== Enrollment ===== -->
+
+    <!-- Own: manage-own. Other: manage-others. Label rules as AddModel. -->
+    <method name="RenameModel">
+      <arg name="user" type="s" direction="in"/>
+      <arg name="id" type="u" direction="in"/>
+      <arg name="label" type="s" direction="in"/>
+    </method>
+
+    <!-- ===== Activity log ===== -->
+
+    <!-- configure (photos/attempts are sensitive). Newest first, at most `limit` entries.
+         Each: (time x unix seconds, user s, place s ("login"|"lock"|"sudo"|"polkit"|"other"|""),
+         result s ("success"|"failure"|"skipped-by-policy"|"error"), snapshot_id s ("" if none)) -->
+    <method name="ListAttempts">
+      <arg name="limit" type="u" direction="in"/>
+      <arg name="attempts" type="a(xssss)" direction="out"/>
+    </method>
+
+    <!-- configure. JPEG bytes of a snapshot (ids come from ListAttempts/ListSnapshots). -->
+    <method name="GetSnapshot">
+      <arg name="snapshot_id" type="s" direction="in"/>
+      <arg name="jpeg" type="ay" direction="out"/>
+    </method>
+
+    <!-- configure. Deletes all snapshots (and the gate's attempt log). -->
+    <method name="ClearActivity"/>
+
+    <!-- ===== Camera / liveness ===== -->
+
+    <!-- No auth. Camera-exclusive (Busy). Grabs ~1 s of frames from `path` ("" = configured
+         device). Keys: mean_brightness d (0..255), dark_frame_ratio d (0..1, share of frames
+         Howdy would drop with the current dark_threshold), is_ir b, frames i. -->
+    <method name="CheckCamera">
+      <arg name="path" type="s" direction="in"/>
+      <arg name="report" type="a{sv}" direction="out"/>
+    </method>
+
+    <!-- configure. Enables Howdy's "nod" rubberstamp (failsafe) or disables rubberstamps.
+         timeout_s 3..15. -->
+    <method name="SetLiveness">
+      <arg name="enabled" type="b" direction="in"/>
+      <arg name="timeout_s" type="u" direction="in"/>
+    </method>
+
+    <!-- GetStatus gains: ir_emitter_tool s ("missing"|"installed"|"configured"),
+         liveness_enabled b, liveness_timeout_s u, snapshots_failed b, snapshots_successful b
+         (the two snapshot flags are set through SetConfig keys save_failed/save_successful,
+         which join the whitelist). -->
+
+    <!-- Emitted after any successful mutating call.
+         what: "models"|"config"|"pam"|"policy"|"activity" -->
     <signal name="Changed">
       <arg name="what" type="s"/>
     </signal>
