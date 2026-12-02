@@ -65,6 +65,9 @@ unprivileged clients such as howdy-gtk (native or Flatpak) never need root.
 
 %install
 %meson_install
+install -d -m 0755 %{buildroot}%{_sysconfdir}/howdy-gtk
+install -d -m 0700 %{buildroot}%{_localstatedir}/log/howdy-gtk
+install -d -m 0755 %{buildroot}/run/howdy-gtk
 %{?py_byte_compile:%py_byte_compile %{python3} %{buildroot}%{_prefix}/lib/howdy-service}
 %{?py_byte_compile:%py_byte_compile %{python3} %{buildroot}%{_datadir}/howdy-gtk}
 
