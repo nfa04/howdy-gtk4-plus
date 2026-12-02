@@ -5,6 +5,7 @@ import sys
 import time
 
 import gi
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "service"))
 from gi.repository import Gio, GLib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,6 +16,9 @@ TEST_RESULTS = [
     ("match", ""), ("no-match", ""), ("no-models", ""), ("too-dark", ""),
     ("aborted", "Aborted: lid closed"), ("error", "Traceback (most recent call last):\n  File \"compare.py\", line 1\nRuntimeError: camera busy"),
 ]
+from howdy_service.activity import FakeActivity  # noqa: E402
+
+ACT = FakeActivity()
 state = {
     "test_calls": 0,
     "models": {CALLER: []} if "--no-models" in sys.argv else {CALLER: [(0, "2026-01-01 12:00:00", "Initial model")], "alice": []},
@@ -23,6 +27,7 @@ state = {
         "disabled": "false", "certainty": "3.5", "timeout": "4", "dark_threshold": "60",
         "abort_if_ssh": "true", "abort_if_lid_closed": "true",
         "device_path": "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index0", "detection_notice": "false",
+        "save_failed": "false", "save_successful": "false",
     },
     "pam": False,
     "policy": {"require_password_after_boot": True, "face_window_minutes": 60, "allow_login_screen": False,
@@ -50,6 +55,8 @@ def status():
         "max_height": GLib.Variant("i", 320),
         "frame_width": GLib.Variant("i", -1),
         "frame_height": GLib.Variant("i", -1),
+        "snapshots_failed": GLib.Variant("b", state["config"]["save_failed"] == "true"),
+        "snapshots_successful": GLib.Variant("b", state["config"]["save_successful"] == "true"),
     }
 
 
@@ -117,6 +124,17 @@ def on_call(conn, sender, path, iface, method, params, inv):
         ret("(a{sv})", ({"face_allowed": GLib.Variant("b", True), "reason": GLib.Variant("s", "ok"),
                          "locked_since": GLib.Variant("x", now - 600),
                          "window_ends": GLib.Variant("x", now - 600 + state["policy"]["face_window_minutes"] * 60)},))
+
+    elif method == "ListAttempts":
+        ret("(a(xssss))", (ACT.attempts[:args[0]],))
+    elif method == "GetSnapshot":
+        if args[0] not in ACT.snapshots:
+            inv.return_dbus_error("org.howdy.FaceUnlock1.Error.InvalidArgs", "No such snapshot")
+            return
+        ret("(ay)", (ACT.snapshots[args[0]],))
+    elif method == "ClearActivity":
+        ACT.attempts, ACT.snapshots = [], {}
+        ret(); emit("activity")
     elif method == "Verify":
         GLib.timeout_add(1000, lambda: (ret("(b)", (True,)), False)[1])
 

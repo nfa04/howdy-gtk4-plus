@@ -151,3 +151,30 @@ class Client(GObject.Object):
 
     def get_policy_state(self, cb: Callback) -> None:
         self.call("GetPolicyState", None, -1, cb)
+
+    # --- activity log (configure: triggers the admin prompt) ---
+
+    def list_attempts(self, limit: int, cb: Callback) -> None:
+        """cb gets a list of (time, user, place, result, snapshot_id), newest first."""
+        self.call("ListAttempts", GLib.Variant("(u)", (limit,)), LONG_TIMEOUT, cb)
+
+    def get_snapshot(self, snapshot_id: str, cb: Callback) -> None:
+        """cb gets the JPEG as GLib.Bytes (taken straight from the variant, not a Python list)."""
+        params = GLib.Variant("(s)", (snapshot_id,))
+        if self.proxy is None:
+            cb(None, _("The Howdy service is not available."))
+            return
+
+        def done(proxy, res):
+            try:
+                reply = proxy.call_finish(res)
+            except GLib.Error as e:
+                cb(None, friendly_error(e))
+                return
+            cb(reply.get_child_value(0).get_data_as_bytes(), None)
+
+        self.proxy.call("GetSnapshot", params, Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION,
+                        LONG_TIMEOUT, None, done)
+
+    def clear_activity(self, cb: Callback) -> None:
+        self.call("ClearActivity", None, LONG_TIMEOUT, cb)

@@ -8,9 +8,11 @@ from .errors import invalid_args
 
 CONFIG_PATH = "/etc/howdy/config.ini"
 KEYS = ("disabled", "certainty", "timeout", "dark_threshold", "abort_if_ssh",
-        "abort_if_lid_closed", "device_path", "detection_notice")
+        "abort_if_lid_closed", "device_path", "detection_notice",
+        "save_failed", "save_successful")
 STATUS_EXTRA_KEYS = ("recording_plugin", "max_height", "frame_width", "frame_height")
-BOOL_KEYS = ("disabled", "abort_if_ssh", "abort_if_lid_closed", "detection_notice")
+BOOL_KEYS = ("disabled", "abort_if_ssh", "abort_if_lid_closed", "detection_notice",
+             "save_failed", "save_successful")
 VIDEO_NODE_RE = re.compile(r"^/dev/video[0-9]+$")
 
 

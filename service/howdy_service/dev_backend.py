@@ -12,7 +12,8 @@ class FakeHowdy:
         self.models: dict[str, list[tuple[int, str, str]]] = {}
         self.config = {"disabled": "false", "certainty": "3.5", "timeout": "4", "dark_threshold": "60",
                        "abort_if_ssh": "true", "abort_if_lid_closed": "true",
-                       "device_path": "/dev/video0", "detection_notice": "false"}
+                       "device_path": "/dev/video0", "detection_notice": "false",
+                       "save_failed": "false", "save_successful": "false"}
         self.status_extra = {"recording_plugin": "opencv", "max_height": "320",
                              "frame_width": "-1", "frame_height": "-1"}
 
