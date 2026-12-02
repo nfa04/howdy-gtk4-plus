@@ -3,7 +3,9 @@ from typing import Optional
 
 from gi.repository import Adw, GLib, Gtk
 
+from camera_check_ui import CameraCheckRows
 from i18n import _
+from liveness_ui import LivenessGroup
 
 BOOL_KEYS = ("abort_if_ssh", "abort_if_lid_closed", "detection_notice")
 BLOCK_REASONS = {
@@ -138,6 +140,9 @@ class SettingsTab(Adw.PreferencesPage):
         camera = Adw.PreferencesGroup(title=_("Camera"))
         camera.add(self.camera_row)
         camera.add(detect_row)
+        self.camera_check = CameraCheckRows(window, self._selected_path)
+        for row in self.camera_check.rows:
+            camera.add(row)
         self.add(camera)
 
         # Recognition
@@ -172,6 +177,10 @@ class SettingsTab(Adw.PreferencesPage):
         apply_group.add(self.apply_button)
         self.add(apply_group)
 
+        # Liveness check
+        self.liveness_group = LivenessGroup(window)
+        self.add(self.liveness_group)
+
     # Loading
 
     def on_status(self, status: dict) -> None:
@@ -180,6 +189,7 @@ class SettingsTab(Adw.PreferencesPage):
         backend = status.get("pam_backend", "")
         blocked = status.get("pam_blocked_reason", "")
         manageable = bool(status.get("pam_manageable", False))
+        self.liveness_group.on_status(status)
         self.pam_row.set_active(enabled)
         self.test_button.set_sensitive(enabled)
         self.pam_row.set_subtitle(_("Backend: {}").format(backend) if backend else "")
@@ -350,6 +360,7 @@ class SettingsTab(Adw.PreferencesPage):
     def _on_edited(self, *_args) -> None:
         if self._loading:
             return
+        self.camera_check.reset()
         self._update_camera_subtitle()
         self._update_dirty()
 

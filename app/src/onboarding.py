@@ -4,6 +4,8 @@ from typing import Optional
 
 from gi.repository import Adw, Gdk, GLib, Gtk
 
+from camera_check_ui import build_result_widget, emitter_looks_off
+from enroll import EnrollFlow
 from i18n import _
 
 IR_EMITTER_URL = "https://github.com/EmixamPP/linux-enable-ir-emitter"
@@ -149,41 +151,48 @@ class OnboardingDialog(Adw.Dialog):
             if err:
                 self.toast(err)
             else:
-                self._go_enroll()
+                self._go_camera_check()
         self.client.set_config({"device_path": self.camera_path}, cb)
+
+    # Camera check
+
+    def _go_camera_check(self) -> None:
+        self.check_status = Adw.StatusPage(
+            icon_name="camera-web-symbolic", title=_("Checking the camera…"),
+            description=_("Howdy reads a second of video to see whether the image is bright enough."),
+            child=Adw.Spinner(width_request=48, height_request=48, halign=Gtk.Align.CENTER))
+        self.nav.push(self._page(_("Camera check"), self.check_status, can_pop=False))
+        self.window.video_tab.stop()
+        self.set_can_close(False)
+
+        def cb(report, err: Optional[str]) -> None:
+            self.set_can_close(True)
+            if err:
+                self.toast(err)
+                self._go_enroll()
+                return
+            looks_off = emitter_looks_off(report)
+            self.check_status.set_icon_name("dialog-warning-symbolic" if looks_off else "object-select-symbolic")
+            self.check_status.set_title(_("The infrared emitter seems to be off") if looks_off else _("The camera works"))
+            self.check_status.set_description("")
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+            box.append(build_result_widget(report, self.status.get("ir_emitter_tool", "installed")))
+            button = pill_button(_("Continue anyway") if looks_off else _("Continue"))
+            button.connect("clicked", lambda _b: self._go_enroll())
+            box.append(button)
+            self.check_status.set_child(box)
+        self.client.check_camera(self.camera_path, cb)
 
     # Enrol
 
     def _go_enroll(self) -> None:
-        description = _("Howdy saves a model of your face to recognise you. Look straight at the camera when you start the scan.")
+        extra = ""
         if self.camera_is_ir:
-            description += "\n\n" + _("If the infrared emitter does not light up during the scan, see <a href=\"{url}\">linux-enable-ir-emitter</a>.").format(url=IR_EMITTER_URL)
-        self.enroll_status = Adw.StatusPage(icon_name="avatar-default-symbolic", title=_("Add your face"), description=description)
-        self.enroll_button = pill_button(_("Start face scan"))
-        self.enroll_button.connect("clicked", self._on_enroll)
-        spinner = Adw.Spinner(width_request=48, height_request=48, halign=Gtk.Align.CENTER)
-        self.enroll_stack = Gtk.Stack()
-        self.enroll_stack.add_named(self.enroll_button, "button")
-        self.enroll_stack.add_named(spinner, "spinner")
-        self.enroll_status.set_child(self.enroll_stack)
-        self.nav.push(self._page(_("Face scan"), self.enroll_status))
-
-    def _on_enroll(self, _button) -> None:
-        self.window.video_tab.stop()
-        self.enroll_status.set_title(_("Look directly at the camera"))
-        self.enroll_stack.set_visible_child_name("spinner")
-        self.set_can_close(False)
-
-        def cb(_res, err):
-            self.set_can_close(True)
-            if err:
-                self.enroll_status.set_title(_("Add your face"))
-                self.enroll_button.set_label(_("Try again"))
-                self.enroll_stack.set_visible_child_name("button")
-                self.toast(err)
-            else:
-                self._go_certainty()
-        self.client.add_model("", _("Initial model"), cb)
+            extra = _("If the infrared emitter does not light up during the scan, see <a href=\"{url}\">linux-enable-ir-emitter</a>.").format(url=IR_EMITTER_URL)
+        flow = EnrollFlow(self.window, self, self.nav, "", [], lambda added: self._go_certainty(),
+                          intro=_("Howdy saves a model of your face to recognise you. Look straight at the camera when you start the scan."),
+                          extra_intro=extra)
+        flow.start()
 
     # Certainty
 

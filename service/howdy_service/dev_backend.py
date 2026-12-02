@@ -4,7 +4,7 @@ import datetime
 from gi.repository import GLib
 
 from . import asyncutil, config
-from .errors import howdy_failed
+from .errors import howdy_failed, invalid_args
 
 
 class FakeHowdy:
@@ -64,6 +64,28 @@ class FakeHowdy:
     def set_config(self, changes: dict[str, str]):
         self.config.update(changes)
         return None
+        yield  # pragma: no cover
+
+    def rename_model(self, user: str, model_id: int, label: str):
+        models = self.models.get(user, [])
+        if not any(m[0] == model_id for m in models):
+            raise invalid_args("No model with id %d" % model_id)
+        self.models[user] = [(m[0], m[1], label) if m[0] == model_id else m for m in models]
+        return None
+        yield  # pragma: no cover
+
+    liveness = (False, 5)
+
+    def read_liveness(self) -> tuple:
+        return self.liveness
+
+    def set_liveness(self, enabled: bool, timeout_s: int):
+        self.liveness = (enabled, timeout_s)
+        return None
+        yield  # pragma: no cover
+
+    def check_camera(self, path: str):
+        return {"mean_brightness": 78.5, "dark_frame_ratio": 0.0, "is_ir": False, "frames": 24}
         yield  # pragma: no cover
 
 

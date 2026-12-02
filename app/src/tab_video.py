@@ -1,6 +1,7 @@
 """Video tab: camera preview through the xdg-desktop-portal Camera API and PipeWire."""
 import logging
 import os
+import time
 from typing import Optional
 
 import gi
@@ -15,6 +16,11 @@ except (ValueError, ImportError):
 from gi.repository import Adw, Gio, GLib, Gtk
 
 from i18n import _
+
+try:
+    import numpy as np
+except ImportError:  # the brightness meter falls back to summing bytes
+    np = None
 
 log = logging.getLogger("howdy-gtk.video")
 
@@ -81,8 +87,17 @@ class VideoTab(Gtk.Box):
         self.note_row = Adw.ActionRow(title=_("Preview source"), title_lines=0, subtitle_lines=0, subtitle=_(
             "The preview uses the camera chosen by the system. Howdy itself uses the camera above, which is usually an infrared camera."))
         self.note_row.add_css_class("property")
+        self.level = Gtk.LevelBar(min_value=0, max_value=255, valign=Gtk.Align.CENTER, width_request=120, hexpand=True)
+        self.level_value = Gtk.Label(label="–", css_classes=["numeric"], width_chars=4, xalign=1)
+        self.level_state = Gtk.Label(wrap=True, xalign=0, css_classes=["caption"])
+        self.brightness_row = Adw.ActionRow(title=_("Brightness"), title_lines=0, subtitle_lines=0, visible=False, subtitle=_(
+            "Howdy ignores frames in which too many pixels are very dark (the dark frame threshold in Settings)."))
+        self.brightness_row.add_suffix(self.level)
+        self.brightness_row.add_suffix(self.level_value)
+        self._dark_threshold = 60.0
+        self._last_level = 0.0
         group = Adw.PreferencesGroup()
-        for row in (self.preview_row, self.device_row, self.recorder_row, self.resolution_row, self.note_row):
+        for row in (self.preview_row, self.brightness_row, self.device_row, self.recorder_row, self.resolution_row, self.note_row):
             group.add(row)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=12, margin_bottom=24,
@@ -107,6 +122,7 @@ class VideoTab(Gtk.Box):
         if real and real != path:
             text += f"\n→ {real}"
         self.device_row.set_subtitle(GLib.markup_escape_text(text))
+        self.window.client.get_config(self._on_dark_config)
         self.recorder_row.set_visible("recording_plugin" in status)
         self.recorder_row.set_subtitle(GLib.markup_escape_text(status.get("recording_plugin", "") or _("Default")))
         width, height = status.get("frame_width", -1), status.get("frame_height", -1)
@@ -121,6 +137,62 @@ class VideoTab(Gtk.Box):
             self._select_default_preview(keep=self._user_picked)
             if self._pipeline is not None and self._selected_serial() != before:
                 self._play()
+
+    def _on_dark_config(self, config, err) -> None:
+        try:
+            self._dark_threshold = float(config.get("dark_threshold", 60)) if not err else self._dark_threshold
+        except (TypeError, ValueError):
+            pass
+
+    def _previewing_howdy_camera(self) -> bool:
+        return self._used_by_howdy >= 0 and self.preview_row.get_selected() == self._used_by_howdy
+
+    def show_level(self, mean: float, dark_pct: float) -> None:
+        """Update the brightness row from a frame's mean (0..255) and share of very dark pixels (%)."""
+        self.level.set_value(mean)
+        self.level_value.set_label("%d" % round(mean))
+        skipped = dark_pct > self._dark_threshold
+        text = _("{dark:.0f}% of pixels are very dark; Howdy skips frames above {limit:.0f}%.").format(
+            dark=dark_pct, limit=self._dark_threshold)
+        text += " " + (_("This frame would be skipped.") if skipped else _("This frame is bright enough."))
+        self.brightness_row.set_subtitle(GLib.markup_escape_text(text))
+        for cls in ("error", "success"):
+            self.level_value.remove_css_class(cls)
+        self.level_value.add_css_class("error" if skipped else "success")
+
+    def _on_sample(self, sink) -> int:
+        """Streaming thread: compute the frame's statistics, hand them to the main loop at about 5 per second."""
+        sample = sink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.OK
+        now = time.monotonic()
+        if now - self._last_level < 0.2:
+            return Gst.FlowReturn.OK
+        self._last_level = now
+        ok, info = sample.get_buffer().map(Gst.MapFlags.READ)
+        if not ok:
+            return Gst.FlowReturn.OK
+        try:
+            data = bytes(info.data)
+        finally:
+            sample.get_buffer().unmap(info)
+        if not data:
+            return Gst.FlowReturn.OK
+        if np is not None:
+            arr = np.frombuffer(data, dtype=np.uint8)
+            mean, dark = float(arr.mean()), float((arr < 32).mean() * 100)
+        else:
+            mean = sum(data) / len(data)
+            dark = sum(1 for b in data if b < 32) * 100 / len(data)
+        GLib.idle_add(self._update_level, mean, dark)
+        return Gst.FlowReturn.OK
+
+    def _update_level(self, mean: float, dark: float) -> bool:
+        show = self._pipeline is not None and self._previewing_howdy_camera()
+        self.brightness_row.set_visible(show)
+        if show:
+            self.show_level(mean, dark)
+        return False
 
     def _show_status(self, icon: str, title: str, description: str, spinner: bool = False, retry: bool = False) -> None:
         self.status_page.set_icon_name(icon)
@@ -165,6 +237,7 @@ class VideoTab(Gtk.Box):
             self._pipeline.set_state(Gst.State.NULL)
             self._pipeline = None
         self.picture.set_paintable(None)
+        self.brightness_row.set_visible(False)
         if self._fd >= 0:
             os.close(self._fd)
             self._fd = -1
@@ -318,12 +391,36 @@ class VideoTab(Gtk.Box):
             convert = Gst.ElementFactory.make("videoconvert", None)
             scale = Gst.ElementFactory.make("videoscale", None)
             sink = Gst.ElementFactory.make("gtk4paintablesink", None)
-            elements = [e for e in (src, convert, scale, sink) if e is not None]
-            for element in elements:
-                pipeline.add(element)
-            for a, b in zip(elements, elements[1:]):
-                if not a.link(b):
-                    raise RuntimeError("link failed")
+            main = [src, convert, scale, sink]
+            if all(Gst.ElementFactory.find(n) for n in ("tee", "queue", "appsink", "capsfilter")):
+                tee = Gst.ElementFactory.make("tee", None)
+                q1 = Gst.ElementFactory.make("queue", None)
+                q2 = Gst.ElementFactory.make("queue", None)
+                q2.set_property("leaky", 2)
+                q2.set_property("max-size-buffers", 1)
+                convert2 = Gst.ElementFactory.make("videoconvert", None)
+                scale2 = Gst.ElementFactory.make("videoscale", None)
+                caps = Gst.ElementFactory.make("capsfilter", None)
+                caps.set_property("caps", Gst.Caps.from_string("video/x-raw,format=GRAY8,width=64,height=48"))
+                appsink = Gst.ElementFactory.make("appsink", None)
+                appsink.set_property("emit-signals", True)
+                appsink.set_property("max-buffers", 1)
+                appsink.set_property("drop", True)
+                appsink.set_property("sync", False)
+                appsink.connect("new-sample", self._on_sample)
+                main = [src, tee, q1, convert, scale, sink]
+                side = [tee, q2, convert2, scale2, caps, appsink]
+                for element in main + side[1:]:
+                    pipeline.add(element)
+                chains = [main, side]
+            else:
+                for element in main:
+                    pipeline.add(element)
+                chains = [main]
+            for chain in chains:
+                for x, y in zip(chain, chain[1:]):
+                    if not x.link(y):
+                        raise RuntimeError("link failed")
         except Exception as e:
             self._fail(_("Could not build the video pipeline: {}").format(e))
             return

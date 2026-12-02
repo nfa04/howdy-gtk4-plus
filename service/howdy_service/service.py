@@ -8,6 +8,7 @@ from . import activity as activity_mod
 from . import BUS_NAME, OBJECT_PATH, asyncutil, cameras, caller as caller_mod, config as config_mod, pam_backends, policy as policy_mod, policy_state, polkit
 from .errors import INVALID_ARGS, ServiceError, busy, invalid_args, not_authorized, unsupported
 from .howdy_cli import HowdyCli
+from . import liveness as liveness_mod
 from .status import build_status
 
 IDLE_SECONDS = 60
@@ -138,7 +139,12 @@ class Service:
         backend = yield from self._pam()
         pam = yield from backend.state()
         version = yield from self.howdy.version()
-        return GLib.Variant("(a{sv})", (build_status(version, backend.name, pam, self.howdy.read_status_config(), me),))
+        status = build_status(version, backend.name, pam, self.howdy.read_status_config(), me)
+        enabled, timeout_s = self.howdy.read_liveness()
+        status["ir_emitter_tool"] = GLib.Variant("s", "installed" if self.dev else liveness_mod.ir_emitter_state())
+        status["liveness_enabled"] = GLib.Variant("b", enabled)
+        status["liveness_timeout_s"] = GLib.Variant("u", timeout_s)
+        return GLib.Variant("(a{sv})", (status,))
 
     def do_ListUsers(self, _sender: str, _args):
         return GLib.Variant("(as)", (self.howdy.list_users(),))
@@ -267,4 +273,35 @@ class Service:
         yield from self._authorize(sender, polkit.ACTION_CONFIGURE)
         yield from self.activity.clear()
         self._emit_changed("activity")
+        return None
+
+    def do_RenameModel(self, sender: str, args):
+        user = yield from self._target_user(sender, args[0], polkit.ACTION_MANAGE_OWN)
+        from .howdy_cli import sanitize_label
+        yield from self.howdy.rename_model(user, int(args[1]), sanitize_label(args[2]))
+        self._emit_changed("models")
+        return None
+
+    def do_CheckCamera(self, _sender: str, args):
+        path = args[0] or self.howdy.read_config().get("device_path", "")
+        if not path:
+            raise invalid_args("No camera configured")
+        if not self.dev:
+            config_mod._validate_device_path(path)
+        self._take_camera()
+        try:
+            report = yield from self.howdy.check_camera(path)
+        finally:
+            self.camera_busy = False
+        return GLib.Variant("(a{sv})", ({
+            "mean_brightness": GLib.Variant("d", float(report["mean_brightness"])),
+            "dark_frame_ratio": GLib.Variant("d", float(report["dark_frame_ratio"])),
+            "is_ir": GLib.Variant("b", bool(report["is_ir"])),
+            "frames": GLib.Variant("i", int(report["frames"])),
+        },))
+
+    def do_SetLiveness(self, sender: str, args):
+        yield from self._authorize(sender, polkit.ACTION_CONFIGURE)
+        yield from self.howdy.set_liveness(bool(args[0]), int(args[1]))
+        self._emit_changed("config")
         return None

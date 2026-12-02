@@ -60,6 +60,15 @@ step("save", lambda cb: c.set_config({"save_failed": "true"}, cb))
 step("status2", c.get_status)
 step("clear", c.clear_activity)
 step("attempts2", lambda cb: c.list_attempts(100, cb))
+
+step("rename", lambda cb: c.rename_model("", 0, "Glasses, on", cb))
+step("rename_models", lambda cb: c.list_models("", cb))
+step("rename_bad", lambda cb: c.rename_model("", 999, "x", cb))
+step("camera_rgb", lambda cb: c.check_camera("/dev/video0", cb))
+step("camera_ir", lambda cb: c.check_camera("/dev/v4l/by-path/x-video-index2", cb))
+step("live_on", lambda cb: c.set_liveness(True, 9, cb))
+step("live_bad", lambda cb: c.set_liveness(True, 2, cb))
+step("status3", c.get_status)
 for i in range(6):
     step(f"test{i}", lambda cb: c.test_recognition("", cb))
 GLib.timeout_add(100, lambda: (run_next(), False)[1])
@@ -90,4 +99,12 @@ assert snap.get_data()[:2] == b"\xff\xd8", snap
 assert results["badsnap"][1]
 assert results["save"][1] is None and r("status2")["snapshots_failed"] is True
 assert r("attempts2") == []
+
+assert results["rename"][1] is None and any(m[2] == "Glasses on" for m in r("rename_models"))
+assert results["rename_bad"][1] and "No model" in results["rename_bad"][1]
+assert r("camera_rgb")["is_ir"] is False and r("camera_rgb")["dark_frame_ratio"] == 0.0
+assert r("camera_ir")["is_ir"] is True and r("camera_ir")["dark_frame_ratio"] > 0.8 and r("camera_ir")["frames"] == 24
+assert results["live_on"][1] is None and results["live_bad"][1]
+assert r("status3")["liveness_enabled"] is True and r("status3")["liveness_timeout_s"] == 9
+assert r("status3")["ir_emitter_tool"] in ("missing", "installed", "configured")
 print("OK")

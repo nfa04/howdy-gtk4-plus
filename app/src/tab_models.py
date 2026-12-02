@@ -3,73 +3,24 @@ from typing import Optional
 
 from gi.repository import Adw, GLib, Gtk
 
+from enroll import EnrollFlow
 from i18n import _
-
-MAX_LABEL = 24
-
-
-def clean_label(text: str) -> str:
-    return text.replace(",", "").strip()[:MAX_LABEL]
 
 
 class AddFaceDialog(Adw.Dialog):
-    """Asks for a label, then scans while AddModel runs."""
+    """Guided enrollment (see enroll.py): label, scan, automatic test, optionally more captures."""
 
-    def __init__(self, window, user: str) -> None:
-        super().__init__(title=_("Add face"), content_width=420)
+    def __init__(self, window, user: str, taken: list) -> None:
+        super().__init__(title=_("Add face"), content_width=440, content_height=560)
         self.window = window
-        self.user = user
+        self.nav = Adw.NavigationView()
+        self.set_child(self.nav)
+        self.flow = EnrollFlow(window, self, self.nav, user, taken, self._finished)
+        self.flow.start()
 
-        self.entry = Adw.EntryRow(title=_("Label"), text=_("Face model"))
-        self.entry.connect("changed", self._on_changed)
-        self.entry.connect("entry-activated", self._start)
-        group = Adw.PreferencesGroup(description=_("Choose a name to tell your face models apart."))
-        group.add(self.entry)
-        self.start_button = Gtk.Button(label=_("Start scan"), halign=Gtk.Align.CENTER,
-                                       css_classes=["suggested-action", "pill"])
-        self.start_button.connect("clicked", self._start)
-        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, margin_top=12, margin_bottom=24,
-                       margin_start=12, margin_end=12)
-        form.append(group)
-        form.append(self.start_button)
-
-        scanning = Adw.StatusPage(title=_("Look directly at the camera"),
-                                  description=_("Keep still for a few seconds."),
-                                  child=Adw.Spinner(width_request=48, height_request=48, halign=Gtk.Align.CENTER))
-
-        self.stack = Gtk.Stack(vhomogeneous=False)
-        self.stack.add_named(form, "form")
-        self.stack.add_named(scanning, "scanning")
-
-        view = Adw.ToolbarView(content=self.stack)
-        view.add_top_bar(Adw.HeaderBar())
-        self.set_child(view)
-        self.set_focus(self.entry)
-
-    def _on_changed(self, entry) -> None:
-        text = entry.get_text()
-        cleaned = text.replace(",", "")[:MAX_LABEL]
-        if cleaned != text:
-            entry.set_text(cleaned)
-            entry.set_position(-1)
-        self.start_button.set_sensitive(bool(cleaned.strip()))
-
-    def _start(self, *_args) -> None:
-        label = clean_label(self.entry.get_text())
-        if not label or self.stack.get_visible_child_name() == "scanning":
-            return
-        self.window.video_tab.stop()
-        self.stack.set_visible_child_name("scanning")
-        self.set_can_close(False)
-        self.window.client.add_model(self.user, label, self._done)
-
-    def _done(self, _result, err: Optional[str]) -> None:
-        self.set_can_close(True)
-        if err:
-            self.stack.set_visible_child_name("form")
-            self.window.toast(err)
-            return
-        self.window.toast(_("Face added"))
+    def _finished(self, added: int) -> None:
+        if added:
+            self.window.toast(_("Face added") if added == 1 else _("{} faces added").format(added))
         self.close()
 
 
@@ -81,6 +32,7 @@ class ModelsTab(Adw.PreferencesPage):
         self.user = ""
         self._loading = False
         self._generation = 0
+        self._labels: list = []
 
         self.user_row = Adw.ComboRow(title=_("Show faces for"), model=Gtk.StringList())
         self.user_row.connect("notify::selected", self._on_user_selected)
@@ -167,9 +119,15 @@ class ModelsTab(Adw.PreferencesPage):
 
     def _fill(self, models: list) -> None:
         self.listbox.remove_all()
+        self._labels = [m[2] for m in models]
         for model_id, created, label in models:
             row = Adw.ActionRow(title=GLib.markup_escape_text(label), subtitle=_("Created {date} · ID {id}").format(
                 date=GLib.markup_escape_text(created), id=model_id))
+            rename = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER,
+                                css_classes=["flat"], tooltip_text=_("Rename face model"))
+            rename.update_property([Gtk.AccessibleProperty.LABEL], [_("Rename {}").format(label)])
+            rename.connect("clicked", self._on_rename, model_id, label)
+            row.add_suffix(rename)
             delete = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
                                 css_classes=["flat"], tooltip_text=_("Delete face model"))
             delete.update_property([Gtk.AccessibleProperty.LABEL], [_("Delete {}").format(label)])
@@ -179,6 +137,30 @@ class ModelsTab(Adw.PreferencesPage):
         self.content.set_visible_child_name("list" if models else "empty")
         self.add_button.set_visible(bool(models))
         self.test_button.set_visible(bool(models))
+
+    def _on_rename(self, _button, model_id: int, label: str) -> None:
+        entry = Gtk.Entry(text=label, max_length=24, activates_default=True)
+        dialog = Adw.AlertDialog(heading=_("Rename face model"), body=_("Choose a new name (up to 24 characters)."))
+        dialog.set_extra_child(entry)
+        dialog.add_responses("cancel", _("Cancel"), "rename", _("Rename"))
+        dialog.set_response_appearance("rename", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("rename")
+        dialog.set_close_response("cancel")
+
+        def changed(_e) -> None:
+            dialog.set_response_enabled("rename", bool(entry.get_text().replace(",", "").strip()))
+        entry.connect("changed", changed)
+
+        def response(_d, resp):
+            new = entry.get_text().replace(",", "").strip()[:24]
+            if resp != "rename" or not new or new == label:
+                return
+
+            def done(_res, err):
+                self.window.toast(err if err else _("Face model renamed"))
+            self.window.client.rename_model(self.user_arg, model_id, new, done)
+        dialog.connect("response", response)
+        dialog.present(self.window)
 
     def _on_delete(self, _button, model_id: int, label: str) -> None:
         dialog = Adw.AlertDialog(heading=_("Delete face model?"),
@@ -207,7 +189,7 @@ class ModelsTab(Adw.PreferencesPage):
     def _on_add_face(self, *_args) -> None:
         if not self.user:
             return
-        AddFaceDialog(self.window, self.user_arg).present(self.window)
+        AddFaceDialog(self.window, self.user_arg, list(self._labels)).present(self.window)
 
     def _on_add_user(self, *_args) -> None:
         entry = Gtk.Entry(placeholder_text=_("Username"), activates_default=True)
