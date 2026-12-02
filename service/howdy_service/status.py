@@ -39,4 +39,6 @@ def build_status(version: str, backend_name: str, pam: dict, config: dict[str, s
         "max_height": GLib.Variant("i", _int(config, "max_height", 320)),
         "frame_width": GLib.Variant("i", _int(config, "frame_width", -1)),
         "frame_height": GLib.Variant("i", _int(config, "frame_height", -1)),
+        "snapshots_failed": GLib.Variant("b", config.get("save_failed", "false") == "true"),
+        "snapshots_successful": GLib.Variant("b", config.get("save_successful", "false") == "true"),
     }

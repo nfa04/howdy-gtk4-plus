@@ -9,6 +9,7 @@ install_data(
         'src/i18n.py',
         'src/init.py',
         'src/onboarding.py',
+        'src/tab_activity.py',
         'src/tab_models.py',
         'src/tab_settings.py',
         'src/tab_video.py',

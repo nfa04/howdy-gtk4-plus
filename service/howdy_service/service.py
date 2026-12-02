@@ -4,6 +4,7 @@ from typing import Any, Callable, Optional
 
 from gi.repository import Gio, GLib
 
+from . import activity as activity_mod
 from . import BUS_NAME, OBJECT_PATH, asyncutil, cameras, caller as caller_mod, config as config_mod, pam_backends, polkit
 from .errors import INVALID_ARGS, ServiceError, busy, invalid_args, not_authorized, unsupported
 from .howdy_cli import HowdyCli
@@ -37,9 +38,11 @@ class Service:
             from .dev_backend import FakeHowdy, FakePam
             self.howdy = FakeHowdy()
             self.fake_pam = FakePam()
+            self.activity = activity_mod.FakeActivity()
         else:
             self.howdy = HowdyCli()
             self.fake_pam = None
+            self.activity = activity_mod.Activity()
         self.node = load_introspection()
 
     def run(self) -> None:
@@ -212,3 +215,19 @@ class Service:
         finally:
             self.camera_busy = False
         return GLib.Variant("(ss)", (result, details))
+
+    def do_ListAttempts(self, sender: str, args):
+        yield from self._authorize(sender, polkit.ACTION_CONFIGURE)
+        attempts = yield from self.activity.list_attempts(args[0])
+        return GLib.Variant("(a(xssss))", (attempts,))
+
+    def do_GetSnapshot(self, sender: str, args):
+        yield from self._authorize(sender, polkit.ACTION_CONFIGURE)
+        data = yield from self.activity.get_snapshot(args[0])
+        return GLib.Variant("(ay)", (bytes(data),))
+
+    def do_ClearActivity(self, sender: str, _args):
+        yield from self._authorize(sender, polkit.ACTION_CONFIGURE)
+        yield from self.activity.clear()
+        self._emit_changed("activity")
+        return None

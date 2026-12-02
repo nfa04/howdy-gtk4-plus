@@ -6,6 +6,7 @@ from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
 from client import Client
 from i18n import _
+from tab_activity import ActivityTab
 from tab_models import ModelsTab
 from tab_settings import SettingsTab
 from tab_video import VideoTab
@@ -55,11 +56,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.models_tab = ModelsTab(self)
         self.video_tab = VideoTab(self)
         self.settings_tab = SettingsTab(self)
+        self.activity_tab = ActivityTab(self)
 
         self.stack = Adw.ViewStack()
         self.stack.add_titled_with_icon(self.models_tab, "models", _("Models"), "avatar-default-symbolic")
         self.stack.add_titled_with_icon(self.video_tab, "video", _("Video"), "camera-video-symbolic")
         self.stack.add_titled_with_icon(self.settings_tab, "settings", _("Settings"), "emblem-system-symbolic")
+        self.stack.add_titled_with_icon(self.activity_tab, "activity", _("Activity"), "document-open-recent-symbolic")
         self.stack.connect("notify::visible-child", self._on_page_changed)
 
         switcher = Adw.ViewSwitcher(policy=Adw.ViewSwitcherPolicy.WIDE, stack=self.stack)
@@ -107,7 +110,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.refresh_all()
         if force_onboarding:
             GLib.idle_add(self.open_onboarding)
-        if page in ("models", "video", "settings"):
+        if page in ("models", "video", "settings", "activity"):
             self.stack.set_visible_child_name(page)
 
     def toast(self, message: str) -> None:
@@ -133,6 +136,7 @@ class MainWindow(Adw.ApplicationWindow):
                 self.banner_models.set_revealed(False)
             self.video_tab.on_status(self.status)
             self.settings_tab.on_status(self.status)
+            self.activity_tab.on_status(self.status)
             if ok and done:
                 done()
         self.client.get_status(cb)
@@ -148,6 +152,8 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_changed(self, _client, what: str) -> None:
         if what == "models":
             self.models_tab.reload()
+        elif what == "activity":
+            self.activity_tab.on_changed()
         else:
             self.refresh_status(lambda: self.settings_tab.reload(only_if_clean=True))
 

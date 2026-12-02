@@ -46,6 +46,13 @@ step("badcfg", lambda cb: c.set_config({"nope": "1"}, cb))
 step("getcfg", c.get_config)
 step("pam", lambda cb: c.set_pam_enabled(True, cb))
 step("verify", c.verify)
+step("attempts", lambda cb: c.list_attempts(100, cb))
+step("snap", lambda cb: c.get_snapshot("20260101T000001.jpg", cb))
+step("badsnap", lambda cb: c.get_snapshot("../x", cb))
+step("save", lambda cb: c.set_config({"save_failed": "true"}, cb))
+step("status2", c.get_status)
+step("clear", c.clear_activity)
+step("attempts2", lambda cb: c.list_attempts(100, cb))
 for i in range(6):
     step(f"test{i}", lambda cb: c.test_recognition("", cb))
 GLib.timeout_add(100, lambda: (run_next(), False)[1])
@@ -64,4 +71,10 @@ assert [r(f"test{i}")[0] for i in range(6)] == ["match", "no-match", "no-models"
 assert r("test4")[1] and results["test0"][1] is None
 for k in ("device_realpath", "recording_plugin", "max_height", "frame_width", "frame_height"):
     assert k in r("status"), k
+assert len(r("attempts")) >= 5 and len(r("attempts")[0]) == 5
+snap = r("snap")
+assert snap.get_data()[:2] == b"\xff\xd8", snap
+assert results["badsnap"][1]
+assert results["save"][1] is None and r("status2")["snapshots_failed"] is True
+assert r("attempts2") == []
 print("OK")
