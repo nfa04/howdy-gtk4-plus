@@ -25,6 +25,8 @@ state = {
         "device_path": "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index0", "detection_notice": "false",
     },
     "pam": False,
+    "liveness": (False, 5),
+    "emitter_tool": next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--emitter=")), "installed"),
 }
 CAMERAS = [
     ("/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index0", "Integrated Camera", False),
@@ -48,6 +50,9 @@ def status():
         "max_height": GLib.Variant("i", 320),
         "frame_width": GLib.Variant("i", -1),
         "frame_height": GLib.Variant("i", -1),
+        "ir_emitter_tool": GLib.Variant("s", state["emitter_tool"]),
+        "liveness_enabled": GLib.Variant("b", state["liveness"][0]),
+        "liveness_timeout_s": GLib.Variant("u", state["liveness"][1]),
     }
 
 
@@ -100,6 +105,31 @@ def on_call(conn, sender, path, iface, method, params, inv):
         result = TEST_RESULTS[state["test_calls"] % len(TEST_RESULTS)]
         state["test_calls"] += 1
         GLib.timeout_add(2000, lambda: (ret("(ss)", result), False)[1])
+    elif method == "RenameModel":
+        u = user(args[0])
+        models = state["models"].get(u, [])
+        if not any(m[0] == args[1] for m in models):
+            inv.return_dbus_error("org.howdy.FaceUnlock1.Error.InvalidArgs", "No model with id %d" % args[1])
+            return
+        label = args[2].replace(",", "").strip()[:24]
+        if not label:
+            inv.return_dbus_error("org.howdy.FaceUnlock1.Error.InvalidArgs", "Label must not be empty")
+            return
+        state["models"][u] = [(m[0], m[1], label) if m[0] == args[1] else m for m in models]
+        ret(); emit("models")
+    elif method == "CheckCamera":
+        path = args[0] or state["config"]["device_path"]
+        ir = path.endswith("index2")
+        report = {"mean_brightness": GLib.Variant("d", 11.5 if ir else 96.0),
+                  "dark_frame_ratio": GLib.Variant("d", 0.93 if ir else 0.0),
+                  "is_ir": GLib.Variant("b", ir), "frames": GLib.Variant("i", 24)}
+        GLib.timeout_add(1200, lambda: (ret("(a{sv})", (report,)), False)[1])
+    elif method == "SetLiveness":
+        if not 3 <= args[1] <= 15:
+            inv.return_dbus_error("org.howdy.FaceUnlock1.Error.InvalidArgs", "timeout_s must be between 3 and 15")
+            return
+        state["liveness"] = (args[0], args[1])
+        ret(); emit("config")
     elif method == "Verify":
         GLib.timeout_add(1000, lambda: (ret("(b)", (True,)), False)[1])
 

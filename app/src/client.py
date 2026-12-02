@@ -140,3 +140,13 @@ class Client(GObject.Object):
     def test_recognition(self, user: str, cb: Callback) -> None:
         """Run Howdy's matcher; cb gets (result, details) with result in match/no-match/no-models/too-dark/aborted/error."""
         self.call("TestRecognition", GLib.Variant("(s)", (user,)), LONG_TIMEOUT, cb)
+
+    def rename_model(self, user: str, model_id: int, label: str, cb: Callback) -> None:
+        self.call("RenameModel", GLib.Variant("(sus)", (user, model_id, label)), -1, cb)
+
+    def check_camera(self, path: str, cb: Callback) -> None:
+        """cb gets {mean_brightness d, dark_frame_ratio d, is_ir b, frames i}; path "" = configured camera."""
+        self.call("CheckCamera", GLib.Variant("(s)", (path,)), LONG_TIMEOUT, cb)
+
+    def set_liveness(self, enabled: bool, timeout_s: int, cb: Callback) -> None:
+        self.call("SetLiveness", GLib.Variant("(bu)", (enabled, timeout_s)), -1, cb)

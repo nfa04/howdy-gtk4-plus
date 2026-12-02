@@ -194,3 +194,28 @@ class HowdyCli:
             status, out = yield from self._run(["-y", "set", key, value])
             if status != 0:
                 raise howdy_failed(out or "howdy set %s failed" % key)
+
+    # --- rename / liveness / camera check (see modelfile.py, liveness.py, camera_check.py) ---
+
+    def rename_model(self, user: str, model_id: int, label: str):
+        from . import modelfile
+        modelfile.rename_model(self.models_dir, user, int(model_id), label)
+        return None
+        yield  # pragma: no cover
+
+    def read_liveness(self) -> tuple:
+        from . import liveness
+        return liveness.read_liveness(self.config_path)
+
+    def set_liveness(self, enabled: bool, timeout_s: int):
+        from . import liveness
+        liveness.validate_timeout(timeout_s)
+        yield asyncutil.in_thread(lambda: liveness.set_liveness(self.config_path, enabled, timeout_s))
+
+    def check_camera(self, path: str):
+        from . import camera_check
+        try:
+            threshold = float(self.read_config().get("dark_threshold", "60"))
+        except ValueError:
+            threshold = 60.0
+        return (yield asyncutil.in_thread(lambda: camera_check.check_camera(path, threshold)))

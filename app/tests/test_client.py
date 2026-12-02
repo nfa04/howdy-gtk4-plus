@@ -46,6 +46,14 @@ step("badcfg", lambda cb: c.set_config({"nope": "1"}, cb))
 step("getcfg", c.get_config)
 step("pam", lambda cb: c.set_pam_enabled(True, cb))
 step("verify", c.verify)
+step("rename", lambda cb: c.rename_model("", 0, "Glasses, on", cb))
+step("rename_models", lambda cb: c.list_models("", cb))
+step("rename_bad", lambda cb: c.rename_model("", 999, "x", cb))
+step("camera_rgb", lambda cb: c.check_camera("/dev/video0", cb))
+step("camera_ir", lambda cb: c.check_camera("/dev/v4l/by-path/x-video-index2", cb))
+step("live_on", lambda cb: c.set_liveness(True, 9, cb))
+step("live_bad", lambda cb: c.set_liveness(True, 2, cb))
+step("status2", c.get_status)
 for i in range(6):
     step(f"test{i}", lambda cb: c.test_recognition("", cb))
 GLib.timeout_add(100, lambda: (run_next(), False)[1])
@@ -64,4 +72,11 @@ assert [r(f"test{i}")[0] for i in range(6)] == ["match", "no-match", "no-models"
 assert r("test4")[1] and results["test0"][1] is None
 for k in ("device_realpath", "recording_plugin", "max_height", "frame_width", "frame_height"):
     assert k in r("status"), k
+assert results["rename"][1] is None and any(m[2] == "Glasses on" for m in r("rename_models"))
+assert results["rename_bad"][1] and "No model" in results["rename_bad"][1]
+assert r("camera_rgb")["is_ir"] is False and r("camera_rgb")["dark_frame_ratio"] == 0.0
+assert r("camera_ir")["is_ir"] is True and r("camera_ir")["dark_frame_ratio"] > 0.8 and r("camera_ir")["frames"] == 24
+assert results["live_on"][1] is None and results["live_bad"][1]
+assert r("status2")["liveness_enabled"] is True and r("status2")["liveness_timeout_s"] == 9
+assert r("status2")["ir_emitter_tool"] in ("missing", "installed", "configured")
 print("OK")

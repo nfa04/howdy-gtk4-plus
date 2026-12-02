@@ -5,9 +5,12 @@ py = import('python').find_installation()
 
 install_data(
     files(
+        'src/camera_check_ui.py',
         'src/client.py',
+        'src/enroll.py',
         'src/i18n.py',
         'src/init.py',
+        'src/liveness_ui.py',
         'src/onboarding.py',
         'src/tab_models.py',
         'src/tab_settings.py',
