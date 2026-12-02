@@ -4,7 +4,7 @@ from typing import Any, Callable, Optional
 
 from gi.repository import Gio, GLib
 
-from . import BUS_NAME, OBJECT_PATH, asyncutil, cameras, caller as caller_mod, config as config_mod, pam_backends, polkit
+from . import BUS_NAME, OBJECT_PATH, asyncutil, cameras, caller as caller_mod, config as config_mod, pam_backends, policy as policy_mod, policy_state, polkit
 from .errors import INVALID_ARGS, ServiceError, busy, invalid_args, not_authorized, unsupported
 from .howdy_cli import HowdyCli
 from .status import build_status
@@ -40,6 +40,7 @@ class Service:
         else:
             self.howdy = HowdyCli()
             self.fake_pam = None
+        self.dev_policy = policy_mod.defaults()
         self.node = load_introspection()
 
     def run(self) -> None:
@@ -212,3 +213,39 @@ class Service:
         finally:
             self.camera_busy = False
         return GLib.Variant("(ss)", (result, details))
+
+    # --- unlock policy -----------------------------------------------------------------------
+
+    def do_GetPolicy(self, _sender: str, _args):
+        pol = self.dev_policy if self.dev else policy_mod.load_policy()
+        return GLib.Variant("(a{sv})", (policy_state.variants(pol),))
+        yield  # pragma: no cover
+
+    def do_SetPolicy(self, sender: str, args):
+        yield from self._authorize(sender, polkit.ACTION_CONFIGURE)
+        try:
+            if self.dev:
+                self.dev_policy.update(policy_mod.validate_changes(args[0]))
+            else:
+                policy_mod.apply_changes(args[0])
+        except policy_mod.PolicyError as exc:
+            raise invalid_args(str(exc)) from None
+        except OSError as exc:
+            raise ServiceError("org.freedesktop.DBus.Error.Failed", "Cannot write policy: %s" % exc.strerror) from None
+        self._emit_changed("policy")
+        return None
+
+    def do_GetPolicyState(self, sender: str, _args):
+        uid = caller_mod.uid_for_optional((yield caller_mod.get_caller_uid(self.connection, sender)))
+        if self.dev:
+            pol = self.dev_policy
+            state = {"boot_id": "dev", "had_session": True, "locked": True, "locked_since": time.time() - 600}
+            gate_ok = True
+        else:
+            pol = policy_mod.load_policy()
+            gate_ok = policy_state.gate_installed()
+            try:
+                state = policy_mod.load_state("%s/%d.json" % (policy_mod.STATE_DIR, uid), policy_mod.read_boot_id())
+            except policy_mod.PolicyError:
+                state = None
+        return GLib.Variant("(a{sv})", (policy_state.describe_state(pol, state, gate_ok, time.time()),))

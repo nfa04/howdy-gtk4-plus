@@ -46,6 +46,12 @@ step("badcfg", lambda cb: c.set_config({"nope": "1"}, cb))
 step("getcfg", c.get_config)
 step("pam", lambda cb: c.set_pam_enabled(True, cb))
 step("verify", c.verify)
+step("pol0", c.get_policy)
+step("pol_set", lambda cb: c.set_policy({"face_window_minutes": 30, "allow_sudo": False}, cb))
+step("pol_bad", lambda cb: c.set_policy({"face_window_minutes": 5000}, cb))
+step("pol_badkey", lambda cb: c.set_policy({"nope": True}, cb))
+step("pol1", c.get_policy)
+step("polstate", c.get_policy_state)
 for i in range(6):
     step(f"test{i}", lambda cb: c.test_recognition("", cb))
 GLib.timeout_add(100, lambda: (run_next(), False)[1])
@@ -64,4 +70,9 @@ assert [r(f"test{i}")[0] for i in range(6)] == ["match", "no-match", "no-models"
 assert r("test4")[1] and results["test0"][1] is None
 for k in ("device_realpath", "recording_plugin", "max_height", "frame_width", "frame_height"):
     assert k in r("status"), k
+assert r("pol0")["require_password_after_boot"] is True and r("pol0")["face_window_minutes"] == 60
+assert results["pol_set"][1] is None
+assert results["pol_bad"][1] and results["pol_badkey"][1]
+assert r("pol1")["face_window_minutes"] == 30 and r("pol1")["allow_sudo"] is False
+assert r("polstate")["face_allowed"] is True and r("polstate")["reason"] == "ok"
 print("OK")

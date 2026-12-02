@@ -73,6 +73,37 @@ Read-only calls (status, own model list, camera list, config, own recognition te
 Config keys are whitelisted and validated strictly before anything is written. Remote or inactive
 sessions are denied.
 
+## Unlock policy (face unlock "cooldown")
+
+Face recognition is only *attempted* when the policy allows it; otherwise PAM falls through to
+fingerprint/password. Settings > Security in the app edits `/etc/howdy-gtk/policy.ini`
+(`[policy]`; `GetPolicy`/`SetPolicy` over D-Bus, polkit `configure`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `require_password_after_boot` | true | no face until the user has had a session this boot (also unlocks the keyring) |
+| `face_window_minutes` | 60 | lock screen only: face allowed this long after the screen locked; 0 = no limit (max 1440) |
+| `allow_login_screen` / `allow_lock_screen` | false / true | GDM greeter / unlocking a locked session |
+| `allow_sudo` / `allow_polkit` / `allow_other` | true | `sudo`, `sudo-i` / `polkit-1` / anything else (su, run0, ...) |
+
+Decision order (`howdy-gate`, a PAM `pam_exec` line placed directly before `pam_howdy`; exit 0 = try face):
+1. **Place** from `PAM_SERVICE`: `gdm-password` is "lock" if the user has a locked session, else "login"; `sudo`/`sudo-i` = sudo; `polkit-1` = polkit; else other. Place switched off: deny (`place-disabled`).
+2. **After boot**: if `require_password_after_boot` and the user has had no session yet this boot: deny (`after-boot`). Since face was denied for that first authentication, the first session of a boot was opened with a password or fingerprint.
+3. **Window** (lock place only): locked for longer than `face_window_minutes`: deny (`window-expired`). sudo, polkit and other are governed only by their switch and the after-boot rule; the window is about the lock screen.
+4. Anything unexpected (unreadable policy or state, unknown user, timeout > 200 ms): deny. The gate fails closed and never blocks PAM.
+
+`howdy-lockwatch` (systemd unit, enabled by the RPM) follows logind (`SessionNew`/`SessionRemoved`,
+`LockedHint`, no polling) and writes `/run/howdy-gtk/state/<uid>.json` (tmpfs, so a reboot resets it;
+state from another boot id is ignored). Each gate decision is appended to `/var/log/howdy-gtk/gate.jsonl`
+(rotated at 1 MiB); a logging failure never changes the decision.
+
+Limitations:
+- Autologin (and passwordless/key-based sessions such as ssh keys) start a session without a password, so they also set the "had a session" marker.
+- Needs the gate line in the PAM stack: authselect and pam-auth-update setups add it; with manual PAM add both lines, in this order:
+  `auth [success=ignore default=1] pam_exec.so quiet /usr/libexec/howdy-gate` then `auth [success=end default=ignore] pam_howdy.so`.
+- SELinux enforcing: a draft policy module is in `packaging/selinux/` (untested, not packaged). Check `ausearch -m avc`.
+- If the gate is missing from PAM or not installed the app shows "Gate not installed" and, with the gate line absent, face unlock is not time limited.
+
 ## Migrating from hand-edited PAM
 
 If you wired Howdy by hand before using this:

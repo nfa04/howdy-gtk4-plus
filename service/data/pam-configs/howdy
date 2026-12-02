@@ -3,4 +3,5 @@ Default: no
 Priority: 900
 Auth-Type: Primary
 Auth:
+	[success=ignore default=1]	pam_exec.so quiet @LIBEXECDIR@/howdy-gate
 	[success=end default=ignore]	pam_howdy.so

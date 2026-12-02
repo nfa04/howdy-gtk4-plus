@@ -28,7 +28,7 @@ Recommends:     howdy-service
 %global howdy_authselect_refresh \
 if [ -d /etc/authselect/custom/howdy ] && command -v authselect >/dev/null 2>&1; then \
     base="$(cat /etc/authselect/custom/howdy/.howdy-base 2>/dev/null || echo local)" \
-    sh /usr/share/howdy-service/regen-profile.sh --base "$base" >/dev/null 2>&1 || : \
+    sh /usr/share/howdy-service/regen-profile.sh --base "$base" --gate %{_libexecdir}/howdy-gate >/dev/null 2>&1 || : \
     cur="$(authselect current --raw 2>/dev/null | cut -d' ' -f1)" \
     if [ "$cur" = "custom/howdy" ]; then authselect apply-changes >/dev/null 2>&1 || : ; fi \
 fi
@@ -78,6 +78,13 @@ cd service && %{python3} -m unittest discover -s tests
 %{_prefix}/lib/howdy-service/
 %{_libexecdir}/howdy-service
 %{_unitdir}/howdy-service.service
+%{_libexecdir}/howdy-gate
+%{_libexecdir}/howdy-lockwatch
+%{_unitdir}/howdy-lockwatch.service
+%{_tmpfilesdir}/howdy-gtk.conf
+%dir %attr(0755,root,root) %{_sysconfdir}/howdy-gtk
+%dir %attr(0700,root,root) %{_localstatedir}/log/howdy-gtk
+%ghost %dir %attr(0755,root,root) /run/howdy-gtk
 %{_datadir}/dbus-1/system.d/org.howdy.FaceUnlock1.conf
 %{_datadir}/dbus-1/system-services/org.howdy.FaceUnlock1.service
 %{_datadir}/dbus-1/interfaces/org.howdy.FaceUnlock1.xml
@@ -94,6 +101,11 @@ cd service && %{python3} -m unittest discover -s tests
 
 %post -n howdy-service
 %systemd_post howdy-service.service
+# Fedora presets do not enable third-party units; the lock watcher must run for the unlock policy.
+if [ -d /run/systemd/system ]; then
+    systemd-tmpfiles --create %{_tmpfilesdir}/howdy-gtk.conf >/dev/null 2>&1 || :
+fi
+systemctl enable --now howdy-lockwatch.service >/dev/null 2>&1 || :
 # dbus-broker/dbus-daemon only read system.d policy on reload.
 if [ -d /run/systemd/system ]; then
     systemctl reload dbus-broker.service >/dev/null 2>&1 || systemctl reload dbus.service >/dev/null 2>&1 || :
@@ -102,6 +114,9 @@ fi
 
 %preun -n howdy-service
 %systemd_preun howdy-service.service
+if [ $1 -eq 0 ]; then
+    systemctl disable --now howdy-lockwatch.service >/dev/null 2>&1 || :
+fi
 # On erase never leave PAM pointing at pam_howdy: leave the generated profile first.
 if [ $1 -eq 0 ] && command -v authselect >/dev/null 2>&1; then
     raw="$(authselect current --raw 2>/dev/null || :)"
@@ -120,6 +135,7 @@ fi
 
 %postun -n howdy-service
 %systemd_postun_with_restart howdy-service.service
+%systemd_postun_with_restart howdy-lockwatch.service
 if [ $1 -eq 0 ]; then
     rm -rf /etc/authselect/custom/howdy || :
     if [ -d /run/systemd/system ]; then

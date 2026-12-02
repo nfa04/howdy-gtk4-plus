@@ -44,6 +44,31 @@ if systemd.found()
 endif
 install_data(unit, install_dir: unitdir)
 
+# --- unlock policy: PAM gate + lock watcher -------------------------------------------------
+gate = configure_file(
+  input: 'gate/howdy-gate.in',
+  output: 'howdy-gate',
+  configuration: {'lib_dir': lib_dir},
+)
+install_data(gate, install_dir: libexecdir_, install_mode: 'rwxr-xr-x')
+
+lockwatch = configure_file(
+  input: 'bin/howdy-lockwatch.in',
+  output: 'howdy-lockwatch',
+  configuration: {'lib_dir': lib_dir},
+)
+install_data(lockwatch, install_dir: libexecdir_, install_mode: 'rwxr-xr-x')
+
+lockwatch_unit = configure_file(
+  input: data_src / 'howdy-lockwatch.service',
+  output: 'howdy-lockwatch.service',
+  configuration: conf,
+)
+install_data(lockwatch_unit, install_dir: unitdir)
+
+tmpfilesdir = prefix / 'lib' / 'tmpfiles.d'
+install_data(data_src / 'howdy-gtk.tmpfiles.conf', install_dir: tmpfilesdir, rename: 'howdy-gtk.conf')
+
 install_data(data_src / 'org.howdy.FaceUnlock1.conf', install_dir: datadir_ / 'dbus-1' / 'system.d')
 install_data(data_src / 'org.howdy.FaceUnlock1.policy', install_dir: datadir_ / 'polkit-1' / 'actions')
 install_data(data_src / 'org.howdy.FaceUnlock1.xml', install_dir: datadir_ / 'dbus-1' / 'interfaces')
@@ -56,5 +81,10 @@ install_data(
 )
 
 if get_option('pam_auth_update')
-  install_data('data/pam-configs/howdy', install_dir: datadir_ / 'pam-configs')
+  pam_config = configure_file(
+    input: 'data/pam-configs/howdy',
+    output: 'howdy',
+    configuration: conf,
+  )
+  install_data(pam_config, install_dir: datadir_ / 'pam-configs')
 endif

@@ -140,3 +140,14 @@ class Client(GObject.Object):
     def test_recognition(self, user: str, cb: Callback) -> None:
         """Run Howdy's matcher; cb gets (result, details) with result in match/no-match/no-models/too-dark/aborted/error."""
         self.call("TestRecognition", GLib.Variant("(s)", (user,)), LONG_TIMEOUT, cb)
+
+    def get_policy(self, cb: Callback) -> None:
+        self.call("GetPolicy", None, -1, cb)
+
+    def set_policy(self, changes: dict, cb: Callback) -> None:
+        """changes: key -> bool or int (face_window_minutes)."""
+        wrapped = {k: GLib.Variant("b" if isinstance(v, bool) else "i", v) for k, v in changes.items()}
+        self.call("SetPolicy", GLib.Variant("(a{sv})", (wrapped,)), -1, cb)
+
+    def get_policy_state(self, cb: Callback) -> None:
+        self.call("GetPolicyState", None, -1, cb)

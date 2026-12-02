@@ -230,7 +230,7 @@ class OnboardingDialog(Adw.Dialog):
             if reason:
                 status.set_description(_("This cannot be enabled automatically right now (blocked by: {}). You can change this later in Settings.").format(GLib.markup_escape_text(reason)))
             else:
-                status.set_description(_("Automatic setup is not supported on this system. Add the line “auth sufficient pam_howdy.so” to your PAM configuration yourself; see Settings for details."))
+                status.set_description(_("Automatic setup is not supported on this system. Add the two lines “auth [success=ignore default=1] pam_exec.so quiet /usr/libexec/howdy-gate” and “auth [success=end default=ignore] pam_howdy.so” (in this order) to your PAM configuration yourself; see Settings for details."))
         box.append(skip)
         status.set_child(box)
         enable.connect("clicked", self._on_enable_pam)
