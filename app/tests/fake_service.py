@@ -25,6 +25,8 @@ state = {
         "device_path": "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index0", "detection_notice": "false",
     },
     "pam": False,
+    "policy": {"require_password_after_boot": True, "face_window_minutes": 60, "allow_login_screen": False,
+               "allow_lock_screen": True, "allow_sudo": True, "allow_polkit": True, "allow_other": True},
 }
 CAMERAS = [
     ("/dev/v4l/by-path/pci-0000:00:14.0-usb-0:5:1.0-video-index0", "Integrated Camera", False),
@@ -100,6 +102,21 @@ def on_call(conn, sender, path, iface, method, params, inv):
         result = TEST_RESULTS[state["test_calls"] % len(TEST_RESULTS)]
         state["test_calls"] += 1
         GLib.timeout_add(2000, lambda: (ret("(ss)", result), False)[1])
+    elif method == "GetPolicy":
+        ret("(a{sv})", ({k: GLib.Variant("b" if isinstance(v, bool) else "i", v) for k, v in state["policy"].items()},))
+    elif method == "SetPolicy":
+        for k, v in args[0].items():
+            old = state["policy"].get(k)
+            if old is None or type(old) is not type(v) or (k == "face_window_minutes" and not 0 <= v <= 1440):
+                inv.return_dbus_error("org.howdy.FaceUnlock1.Error.InvalidArgs", "bad policy key " + k)
+                return
+        state["policy"].update(args[0])
+        ret(); emit("policy")
+    elif method == "GetPolicyState":
+        now = int(time.time())
+        ret("(a{sv})", ({"face_allowed": GLib.Variant("b", True), "reason": GLib.Variant("s", "ok"),
+                         "locked_since": GLib.Variant("x", now - 600),
+                         "window_ends": GLib.Variant("x", now - 600 + state["policy"]["face_window_minutes"] * 60)},))
     elif method == "Verify":
         GLib.timeout_add(1000, lambda: (ret("(b)", (True,)), False)[1])
 

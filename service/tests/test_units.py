@@ -299,7 +299,8 @@ class RegenProfile(unittest.TestCase):
                 lines = first[name]
                 howdy = [i for i, l in enumerate(lines) if "pam_howdy.so" in l]
                 self.assertEqual(len(howdy), 1)
-                self.assertIn("pam_faillock.so preauth", lines[howdy[0] - 1])
+                self.assertIn("howdy-gate", lines[howdy[0] - 1])
+                self.assertIn("pam_faillock.so preauth", lines[howdy[0] - 2])
                 self.assertIn('{include if "with-howdy" and not "with-pam-u2f-2fa"}', lines[howdy[0]])
                 self.assertTrue(lines[howdy[0]].startswith("auth        sufficient"))
             self.assertEqual(sum(1 for l in first["README"] if l.startswith("with-howdy::")), 1)

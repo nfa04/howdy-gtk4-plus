@@ -1,0 +1,42 @@
+policy_module(howdy-gtk, 0.1.0)
+
+# UNTESTED DRAFT. howdy-gate runs (via pam_exec) inside whatever domain performs the PAM
+# conversation: xdm_t (GDM greeter and lock screen), sudo_t, policykit_auth_t
+# (polkit-agent-helper-1), and others (su, run0). It reads policy and runtime state and
+# appends decisions to a log. TODO: verify the exact domain list with
+#   ausearch -m avc -ts recent   (after testing in enforcing mode)
+# and compile with: make -f /usr/share/selinux/devel/Makefile howdy-gtk.pp
+# (needs selinux-policy-devel). Not loaded by any package.
+
+require {
+	type xdm_t;
+	type sudo_t;
+	type policykit_auth_t;
+	type system_dbusd_t;
+	type unconfined_service_t;
+	type bin_t;
+	class file { create open read write append getattr setattr rename unlink lock map };
+	class dir { search read open getattr add_name remove_name write create setattr };
+}
+
+type howdy_gtk_log_t;
+logging_log_file(howdy_gtk_log_t)
+
+type howdy_gtk_run_t;
+files_type(howdy_gtk_run_t)
+
+type howdy_gtk_conf_t;
+files_config_file(howdy_gtk_conf_t)
+
+# gate: read policy + state, append log, rotate it
+allow { xdm_t sudo_t policykit_auth_t } howdy_gtk_conf_t:dir { search read open getattr };
+allow { xdm_t sudo_t policykit_auth_t } howdy_gtk_conf_t:file { open read getattr map };
+allow { xdm_t sudo_t policykit_auth_t } howdy_gtk_run_t:dir { search read open getattr };
+allow { xdm_t sudo_t policykit_auth_t } howdy_gtk_run_t:file { open read getattr };
+allow { xdm_t sudo_t policykit_auth_t } howdy_gtk_log_t:dir { search read open getattr add_name write };
+allow { xdm_t sudo_t policykit_auth_t } howdy_gtk_log_t:file { create open append getattr setattr rename unlink lock };
+
+# Services running as unconfined_service_t (howdy-service, howdy-lockwatch) already
+# may write these; listed so a future confined domain can reuse the rules.
+# TODO: python for the gate executes as bin_t via pam_exec (exec of /usr/libexec/howdy-gate):
+# check that the existing pam_exec rules for xdm_t/sudo_t/policykit_auth_t allow it.

@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+import sys
+
+# Installed layout: the package directory is fixed at build time (no environment override:
+# this runs as root).
+sys.path.insert(0, "@lib_dir@")
+from howdy_service.lockwatch import main
+
+sys.exit(main())

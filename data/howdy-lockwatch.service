@@ -1,0 +1,29 @@
+[Unit]
+Description=Howdy unlock policy: mirror logind lock state for howdy-gate
+Documentation=https://github.com/boltgolt/howdy
+After=systemd-logind.service dbus.service
+
+[Service]
+Type=simple
+ExecStart=@LIBEXECDIR@/howdy-lockwatch
+Restart=on-failure
+RestartSec=2
+# /run/howdy-gtk (tmpfs) holds the state; a reboot clears it, which is intended.
+RuntimeDirectory=howdy-gtk
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/run/howdy-gtk
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+NoNewPrivileges=yes
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

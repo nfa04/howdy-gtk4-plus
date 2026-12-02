@@ -11,6 +11,38 @@ BLOCK_REASONS = {
 }
 
 
+WINDOW_CHOICES = ((15, _("15 minutes")), (30, _("30 minutes")), (60, _("1 hour")), (240, _("4 hours")),
+                  (480, _("8 hours")), (0, _("Always")))
+PLACE_ROWS = (
+    ("allow_login_screen", _("Login screen")),
+    ("allow_lock_screen", _("Lock screen")),
+    ("allow_sudo", _("sudo in the terminal")),
+    ("allow_polkit", _("Administrator prompts")),
+    ("allow_other", _("Other (su, run0)")),
+)
+STATE_REFRESH_SECONDS = 60
+
+
+def describe_policy_state(state: dict) -> str:
+    """One-line explanation of what face unlock would do at the lock screen right now."""
+    import time
+    reason = state.get("reason", "")
+    if reason == "gate-missing":
+        return _("Gate not installed — reinstall howdy-service")
+    if state.get("face_allowed"):
+        ends = int(state.get("window_ends", 0))
+        if reason == "ok" and ends > 0:
+            return _("Face unlock available until {}").format(time.strftime("%H:%M", time.localtime(ends)))
+        if reason == "not-locked":
+            return _("Face unlock will be available after you lock the screen")
+        return _("Face unlock available")
+    return {
+        "after-boot": _("Password needed: first login after restart"),
+        "window-expired": _("Password needed: the screen has been locked for too long"),
+        "place-disabled": _("Face unlock is turned off for the lock screen"),
+    }.get(reason, _("Password needed"))
+
+
 def parse_bool(value: str, default: bool = False) -> bool:
     if value is None or value == "":
         return default
@@ -34,12 +66,12 @@ class SettingsTab(Adw.PreferencesPage):
         self.pam_row = Adw.SwitchRow(title=_("Use face recognition to log in and unlock"))
         self.pam_row.connect("notify::active", self._on_pam_toggled)
         self.pam_help = Adw.ExpanderRow(title=_("Set up manually"), visible=False)
-        help_row = Adw.ActionRow(title=_("Add this line to your PAM configuration"), subtitle="auth sufficient pam_howdy.so",
+        help_row = Adw.ActionRow(title=_("Add these two lines to your PAM configuration"), subtitle="auth [success=ignore default=1] pam_exec.so quiet /usr/libexec/howdy-gate\nauth [success=end default=ignore] pam_howdy.so",
                                  subtitle_selectable=True)
         help_row.add_css_class("monospace")
         self.pam_help.add_row(help_row)
         self.pam_help.add_row(Adw.ActionRow(
-            title=_("Place it near the top of the auth section of the files used for login and unlocking, for example /etc/pam.d/system-auth."),
+            title=_("Place them, in this order, near the top of the auth section of the files used for login and unlocking, for example /etc/pam.d/system-auth."),
             title_lines=0))
         keyring = Adw.ActionRow(title=_("Face login does not unlock the GNOME keyring"),
                                 subtitle=_("Saved passwords stay locked until you enter your password."),
@@ -64,6 +96,33 @@ class SettingsTab(Adw.PreferencesPage):
         for row in (self.pam_row, self.pam_help, face_row, self.login_row, keyring):
             system.add(row)
         self.add(system)
+
+        # Security (unlock policy); every change is applied immediately
+        self._policy_loading = False
+        self._state_timer = 0
+        self.state_row = Adw.ActionRow(title=_("Status"), subtitle=_("Loading…"), subtitle_lines=0)
+        self.state_row.add_prefix(Gtk.Image(icon_name="security-medium-symbolic"))
+        self.boot_row = Adw.SwitchRow(title=_("Require password after restart"), subtitle=_("Also unlocks your keyring"))
+        self.boot_row.connect("notify::active", self._on_policy_edited, "require_password_after_boot")
+        self.window_row = Adw.ComboRow(
+            title=_("Face unlock after locking"),
+            subtitle=_("Only applies to the lock screen. sudo and administrator prompts are not time limited."),
+            model=Gtk.StringList.new([label for _m, label in WINDOW_CHOICES]))
+        self.window_row.connect("notify::selected", self._on_window_edited)
+        self.places_row = Adw.ExpanderRow(title=_("Where to use face recognition"))
+        self.place_rows = {}
+        for key, label in PLACE_ROWS:
+            row = Adw.SwitchRow(title=label)
+            row.connect("notify::active", self._on_policy_edited, key)
+            self.place_rows[key] = row
+            self.places_row.add_row(row)
+        security = Adw.PreferencesGroup(title=_("Security"), description=_(
+            "When face recognition is not allowed, your password or fingerprint is asked instead."))
+        for row in (self.state_row, self.boot_row, self.window_row, self.places_row):
+            security.add(row)
+        self.add(security)
+        self.connect("map", self._on_map)
+        self.connect("unmap", self._on_unmap)
 
         # Camera
         self.camera_row = Adw.ComboRow(title=_("Camera"), model=Gtk.StringList())
@@ -131,6 +190,74 @@ class SettingsTab(Adw.PreferencesPage):
         elif not manageable:
             self.pam_row.set_subtitle(_("Automatic setup is not supported on this system ({}). Use the instructions below.").format(backend or _("unknown backend")))
         self._loading = False
+
+    # Security (unlock policy)
+
+    def _on_map(self, *_a) -> None:
+        self.reload_policy()
+        if not self._state_timer:
+            self._state_timer = GLib.timeout_add_seconds(STATE_REFRESH_SECONDS, self._tick_state)
+
+    def _on_unmap(self, *_a) -> None:
+        if self._state_timer:
+            GLib.source_remove(self._state_timer)
+            self._state_timer = 0
+
+    def _tick_state(self) -> bool:
+        self.reload_policy_state()
+        return True
+
+    def reload_policy(self) -> None:
+        self.window.client.get_policy(self._on_policy)
+        self.reload_policy_state()
+
+    def reload_policy_state(self) -> None:
+        def cb(state, err):
+            if err:
+                self.state_row.set_subtitle(err)
+            else:
+                self.state_row.set_subtitle(describe_policy_state(state))
+        self.window.client.get_policy_state(cb)
+
+    def _on_policy(self, policy: Optional[dict], err: Optional[str]) -> None:
+        if err or not policy:
+            return
+        self._policy_loading = True
+        self.boot_row.set_active(bool(policy.get("require_password_after_boot", True)))
+        minutes = int(policy.get("face_window_minutes", 60))
+        choices = [m for m, _l in WINDOW_CHOICES]
+        if minutes not in choices:  # set by hand in policy.ini: show it as an extra entry
+            choices.append(minutes)
+            labels = [label for _m, label in WINDOW_CHOICES] + [_("{} minutes").format(minutes)]
+            self.window_row.set_model(Gtk.StringList.new(labels))
+        elif self.window_row.get_model().get_n_items() != len(WINDOW_CHOICES):
+            self.window_row.set_model(Gtk.StringList.new([label for _m, label in WINDOW_CHOICES]))
+        self._window_choices = choices
+        self.window_row.set_selected(choices.index(minutes))
+        for key, row in self.place_rows.items():
+            row.set_active(bool(policy.get(key, False)))
+        self._policy_loading = False
+
+    def _send_policy(self, changes: dict) -> None:
+        def cb(_res, err):
+            if err:
+                self.window.toast(err)
+                self.reload_policy()  # put the switches back to what is really stored
+            else:
+                self.reload_policy_state()
+        self.window.client.set_policy(changes, cb)
+
+    def _on_policy_edited(self, row, _pspec, key: str) -> None:
+        if not self._policy_loading:
+            self._send_policy({key: row.get_active()})
+
+    def _on_window_edited(self, *_args) -> None:
+        if self._policy_loading:
+            return
+        choices = getattr(self, "_window_choices", [m for m, _l in WINDOW_CHOICES])
+        i = self.window_row.get_selected()
+        if 0 <= i < len(choices):
+            self._send_policy({"face_window_minutes": choices[i]})
 
     def reload(self, only_if_clean: bool = False) -> None:
         if only_if_clean and self.apply_button.get_sensitive():

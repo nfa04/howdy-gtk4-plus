@@ -148,6 +148,8 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_changed(self, _client, what: str) -> None:
         if what == "models":
             self.models_tab.reload()
+        elif what == "policy":
+            self.settings_tab.reload_policy()
         else:
             self.refresh_status(lambda: self.settings_tab.reload(only_if_clean=True))
 

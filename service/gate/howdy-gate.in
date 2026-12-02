@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -I -S
+"""howdy-gate: PAM pre-check deciding whether a face attempt is allowed (pam_exec).
+
+Exit 0 = let pam_howdy run, 1 = skip it (password/fingerprint). Fails closed on any
+error and never takes longer than ~200 ms. Runs as root inside PAM stacks, so there
+are NO environment overrides of paths unless HOWDY_GATE_TEST_ROOT is set by a
+non-root process (unit tests only).
+"""
+import os
+import sys
+
+
+def _main():
+    import signal
+    signal.signal(signal.SIGALRM, lambda *_a: os._exit(1))
+    signal.setitimer(signal.ITIMER_REAL, 0.2)
+
+    if os.environ.get("PAM_TYPE", "auth") != "auth":
+        return 0
+    import time
+    root = ""
+    lib = "@lib_dir@"
+    if os.geteuid() != 0 and os.environ.get("HOWDY_GATE_TEST_ROOT"):
+        root = os.environ["HOWDY_GATE_TEST_ROOT"]
+        lib = os.environ.get("HOWDY_GATE_TEST_LIB", lib)
+    sys.path.insert(0, lib + "/howdy_service")
+    import policy as P
+
+    now = time.time()
+    user = os.environ.get("PAM_USER", "")
+    service = os.environ.get("PAM_SERVICE", "")
+    place, allow, reason = "", False, "error"
+    try:
+        import pwd
+        uid = pwd.getpwnam(user).pw_uid
+        pol = P.load_policy(root + P.POLICY_FILE, strict=True)
+        state = P.load_state("%s%s/%d.json" % (root, P.STATE_DIR, uid), P.read_boot_id(root + P.BOOT_ID_FILE))
+        place = P.place_for(service, state)
+        allow, reason = P.decide(pol, state, place, now)
+    except Exception:
+        allow, reason = False, "error"
+
+    try:
+        _log(root, now, user, service, place, allow, reason)
+    except Exception:
+        pass
+    return 0 if allow else 1
+
+
+def _log(root, now, user, service, place, allow, reason):
+    import json
+    directory = root + "/var/log/howdy-gtk"
+    path = directory + "/gate.jsonl"
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        if os.stat(path).st_size > 1048576:
+            os.replace(path, path + ".1")
+    except OSError:
+        pass
+    line = json.dumps({"t": now, "user": user, "service": service, "place": place,
+                       "decision": "allow" if allow else "deny", "reason": reason}) + "\n"
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line.encode())
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        code = _main()
+    except BaseException:
+        code = 1
+    os._exit(code)
