@@ -7,3 +7,4 @@ _rpm/
 .flatpak-builder/
 build-dir/
 repo/
+.claude/
